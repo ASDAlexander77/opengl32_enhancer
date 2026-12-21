@@ -156,6 +156,7 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path stage/* -DestinationPath "opengl32_enhancer_$env:RELEASE_SUFFIX.zip"
 
+      # --prerelease: this branch's releases are prototypes and never take "Latest" from master's.
       # --target pins a new tag to the commit this run built. Without it gh tags the default
       # branch's head, so a release run from any other branch would publish master's code.
       - name: Create GitHub Release
@@ -167,4 +168,4 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           if (-not $tag.EndsWith("-$env:RELEASE_SUFFIX")) { $tag = "$tag-$env:RELEASE_SUFFIX" }
-          gh release create $tag "opengl32_enhancer_$env:RELEASE_SUFFIX.zip" --target "$env:GITHUB_SHA" --title $tag --generate-notes
+          gh release create $tag "opengl32_enhancer_$env:RELEASE_SUFFIX.zip" --target "$env:GITHUB_SHA" --title $tag --generate-notes --prerelease
