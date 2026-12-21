@@ -1,7 +1,7 @@
 // See fx_indicator.h. One compute dispatch, sized to just the badge's own small footprint (not
 // the whole frame) and positioned via an origin uniform - the shader draws a flat semi-
 // transparent plate with a 1px border, then a hardcoded 5x7 bitmap "F" and "X" glyph scaled up,
-// blended on top. Unlike every other stage in this pipeline, this READS AND WRITES THE SAME
+// blended on top. A second "DLSS5" plate goes to its left on frames the dlss5 stage ran. Unlike every other stage in this pipeline, this READS AND WRITES THE SAME
 // texture (image2D, not a separate writeonly output) - safe here because every invocation only
 // ever touches its own texel and the plate/glyph math needs no neighbor samples, so there's no
 // intra-dispatch race to worry about.
@@ -32,53 +32,74 @@ const int kPlateWidth = 45;
 const int kPlateHeight = 33;
 const int kMargin = 8;
 
+// Glyph codes understood by the shader's GlyphRows() below.
+const int kGlyphF = 0;
+const int kGlyphX = 1;
+const int kGlyphD = 2;
+const int kGlyphL = 3;
+const int kGlyphS = 4;
+const int kGlyph5 = 5;
+
+// Second plate, "DLSS5", drawn to the left of "FX" with kPlateGap between them on frames the
+// dlss5 stage actually processed. Same glyph size and padding as FX, so its width follows the
+// shader's own formula: 12 + n*15 + (n-1)*3 for n glyphs.
+const int kDlssPlateWidth = 99;
+const int kPlateGap = 4;
+
 const char* kShaderSource =
     "#version 430\n"
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
     "layout(rgba16f, binding = 0) uniform image2D targetImage;\n"
     "layout(std140, binding = 0) uniform FxIndicatorConfigBlock {\n"
-    "    vec4 params;\n"  // .x = originX, .y = originY, .zw unused
+    "    vec4 params;\n"   // .x = originX, .y = originY, .z = glyph count, .w unused
+    "    ivec4 glyphs[2];\n"  // up to 8 glyph codes, in reading order
     "};\n"
-    "const int PLATE_W = 45;\n"
     "const int PLATE_H = 33;\n"
     "const int SCALE = 3;\n"
     "const int GLYPH_W = 5;\n"
     "const int GLYPH_H = 7;\n"
-    // 5x7 bitmap font, one row per array entry, 5 bits used (MSB = leftmost column).
-    "const int F_ROWS[7] = int[](31, 16, 16, 30, 16, 16, 16);\n"
-    "const int X_ROWS[7] = int[](17, 10, 4, 4, 4, 10, 17);\n"
-    "bool GlyphBit(bool useX, int col, int row) {\n"
-    "    int bits = useX ? X_ROWS[row] : F_ROWS[row];\n"
-    "    return ((bits >> (GLYPH_W - 1 - col)) & 1) != 0;\n"
+    "const int PAD_X = 6;\n"
+    // 5x7 bitmap font, one row per entry, 5 bits used (MSB = leftmost column), row 0 = top.
+    "int GlyphRow(int glyph, int row) {\n"
+    "    const int F[7] = int[](31, 16, 16, 30, 16, 16, 16);\n"
+    "    const int X[7] = int[](17, 10, 4, 4, 4, 10, 17);\n"
+    "    const int D[7] = int[](30, 17, 17, 17, 17, 17, 30);\n"
+    "    const int L[7] = int[](16, 16, 16, 16, 16, 16, 31);\n"
+    "    const int S[7] = int[](15, 16, 16, 14, 1, 1, 30);\n"
+    "    const int N5[7] = int[](31, 16, 30, 1, 1, 17, 14);\n"
+    "    if (glyph == 0) return F[row];\n"
+    "    if (glyph == 1) return X[row];\n"
+    "    if (glyph == 2) return D[row];\n"
+    "    if (glyph == 3) return L[row];\n"
+    "    if (glyph == 4) return S[row];\n"
+    "    return N5[row];\n"
     "}\n"
     "void main() {\n"
+    "    int count = int(params.z);\n"
+    "    int plateW = 2 * PAD_X + count * GLYPH_W * SCALE + (count - 1) * SCALE;\n"
     "    ivec2 local = ivec2(gl_GlobalInvocationID.xy);\n"
-    "    if (local.x >= PLATE_W || local.y >= PLATE_H) { return; }\n"
+    "    if (local.x >= plateW || local.y >= PLATE_H) { return; }\n"
     "    ivec2 origin = ivec2(int(params.x), int(params.y));\n"
     "    ivec2 coord = origin + local;\n"
     "    ivec2 imgSize = imageSize(targetImage);\n"
     "    if (coord.x < 0 || coord.y < 0 || coord.x >= imgSize.x || coord.y >= imgSize.y) { return; }\n"
-    "    bool isBorder = local.x == 0 || local.y == 0 || local.x == PLATE_W - 1 || local.y == PLATE_H - 1;\n"
-    "    int textOriginX = 6;\n"
+    "    bool isBorder = local.x == 0 || local.y == 0 || local.x == plateW - 1 || local.y == PLATE_H - 1;\n"
     "    int textOriginY = (PLATE_H - GLYPH_H * SCALE) / 2;\n"
-    "    int glyphOriginF = textOriginX;\n"
-    "    int glyphOriginX = textOriginX + GLYPH_W * SCALE + SCALE;\n"
     "    bool isGlyph = false;\n"
     "    if (!isBorder) {\n"
     "        int ly = local.y - textOriginY;\n"
-    "        if (ly >= 0 && ly < GLYPH_H * SCALE) {\n"
-    // GL image/texture y increases UPWARD on screen (texel (0,0) is the bottom-left - see
-    // fx_indicator.cpp's header comment), but F_ROWS/X_ROWS are written with row 0 as the
-    // glyph's visual TOP. Without this flip, increasing ly (moving up-screen within the
-    // glyph) would walk the rows top-to-bottom in ARRAY order but bottom-to-top on SCREEN,
-    // drawing every glyph upside down.
-    "            int row = GLYPH_H - 1 - (ly / SCALE);\n"
-    "            int lxF = local.x - glyphOriginF;\n"
-    "            int lxX = local.x - glyphOriginX;\n"
-    "            if (lxF >= 0 && lxF < GLYPH_W * SCALE) {\n"
-    "                isGlyph = GlyphBit(false, lxF / SCALE, row);\n"
-    "            } else if (lxX >= 0 && lxX < GLYPH_W * SCALE) {\n"
-    "                isGlyph = GlyphBit(true, lxX / SCALE, row);\n"
+    "        int lx = local.x - PAD_X;\n"
+    "        int cell = (GLYPH_W + 1) * SCALE;\n"
+    "        if (ly >= 0 && ly < GLYPH_H * SCALE && lx >= 0) {\n"
+    "            int index = lx / cell;\n"
+    "            int inCell = lx - index * cell;\n"
+    "            if (index < count && inCell < GLYPH_W * SCALE) {\n"
+    // GL image y increases UPWARD on screen (texel (0,0) is the bottom-left), but the rows
+    // above are written top row first - flip, or every glyph is drawn upside down.
+    "                int row = GLYPH_H - 1 - (ly / SCALE);\n"
+    "                int col = inCell / SCALE;\n"
+    "                int glyph = glyphs[index / 4][index % 4];\n"
+    "                isGlyph = ((GlyphRow(glyph, row) >> (GLYPH_W - 1 - col)) & 1) != 0;\n"
     "            }\n"
     "        }\n"
     "    }\n"
@@ -102,7 +123,9 @@ const char* kShaderSource =
 struct FxIndicatorConfigData {
     float originX;
     float originY;
-    float pad[2];
+    float glyphCount;
+    float pad;
+    int glyphs[8];
 };
 
 struct PipelineState {
@@ -154,7 +177,29 @@ bool CompileAndLink(const GlComputeApi& gl, unsigned int& outProgram) {
 
 }  // namespace
 
-void DrawFxIndicator(unsigned int texture, int width, int height) {
+void DrawPlate(const GlComputeApi& gl, unsigned int texture, int originX, int originY,
+               const int* glyphs, int glyphCount, int plateWidth) {
+    FxIndicatorConfigData configData{};
+    configData.originX = (float)originX;
+    configData.originY = (float)originY;
+    configData.glyphCount = (float)glyphCount;
+    for (int i = 0; i < glyphCount && i < 8; ++i) {
+        configData.glyphs[i] = glyphs[i];
+    }
+    gl.glBindBuffer(GL_UNIFORM_BUFFER, g_state.configUbo);
+    gl.glBufferData(GL_UNIFORM_BUFFER, sizeof(FxIndicatorConfigData), &configData, GL_DYNAMIC_DRAW);
+    gl.glBindBufferBase(GL_UNIFORM_BUFFER, 0, g_state.configUbo);
+
+    gl.glUseProgram(g_state.program);
+    gl.glBindImageTexture(0, texture, 0, 0, 0, GL_READ_WRITE, GL_RGBA16F);
+    unsigned int groupsX = (unsigned int)((plateWidth + 7) / 8);
+    unsigned int groupsY = (unsigned int)((kPlateHeight + 7) / 8);
+    gl.glDispatchCompute(groupsX, groupsY, 1);
+    // The next plate, and then the present blit, read this same texture.
+    gl.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
+}
+
+void DrawFxIndicator(unsigned int texture, int width, int height, bool dlss5Active) {
     const GlComputeApi& gl = GetGlComputeApi();
     if (!gl.loaded) {
         // No warning log here, unlike every other stage - this runs on every frame the
@@ -197,20 +242,17 @@ void DrawFxIndicator(unsigned int texture, int width, int height) {
     // GL image/texture y increases UPWARD on screen (texel (0,0) is the bottom-left), so
     // "kMargin from the TOP" means the plate's origin (its bottom-left texel) sits kMargin
     // below the texture's top edge, not at kMargin itself - that would be the BOTTOM margin.
-    FxIndicatorConfigData configData{};
-    configData.originX = (float)(width - kMargin - kPlateWidth);
-    configData.originY = (float)(height - kMargin - kPlateHeight);
-    gl.glBindBuffer(GL_UNIFORM_BUFFER, g_state.configUbo);
-    gl.glBufferData(GL_UNIFORM_BUFFER, sizeof(FxIndicatorConfigData), &configData, GL_DYNAMIC_DRAW);
-    gl.glBindBufferBase(GL_UNIFORM_BUFFER, 0, g_state.configUbo);
+    const int originY = height - kMargin - kPlateHeight;
+    const int fxOriginX = width - kMargin - kPlateWidth;
+    static const int kFx[] = {kGlyphF, kGlyphX};
+    DrawPlate(gl, texture, fxOriginX, originY, kFx, 2, kPlateWidth);
 
-    gl.glUseProgram(g_state.program);
-    gl.glBindImageTexture(0, texture, 0, 0, 0, GL_READ_WRITE, GL_RGBA16F);
-    unsigned int groupsX = (unsigned int)((kPlateWidth + 7) / 8);
-    unsigned int groupsY = (unsigned int)((kPlateHeight + 7) / 8);
-    gl.glDispatchCompute(groupsX, groupsY, 1);
-    // The upcoming blit reads this same texture through the default framebuffer's blit path.
-    gl.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
+    // The DLSS5 plate only when it fits whole to the left of FX - never clipped.
+    if (dlss5Active && fxOriginX - kPlateGap - kDlssPlateWidth >= kMargin) {
+        static const int kDlss5[] = {kGlyphD, kGlyphL, kGlyphS, kGlyphS, kGlyph5};
+        DrawPlate(gl, texture, fxOriginX - kPlateGap - kDlssPlateWidth, originY, kDlss5, 5,
+                  kDlssPlateWidth);
+    }
 
     unsigned int err = gl.glGetError();
     if (err != GL_NO_ERROR) {

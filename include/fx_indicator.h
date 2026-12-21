@@ -22,4 +22,9 @@
 // (post_effects.cpp already checked this before capturing the frame, so that's expected to
 // never actually happen in practice, but this function makes the same check independently
 // rather than assuming its caller did).
-void DrawFxIndicator(unsigned int texture, int width, int height);
+//
+// `dlss5Active` adds a second "DLSS5" plate to the left of FX - post_effects.cpp passes true
+// only on frames the dlss5 stage actually produced (host up and answered in time), so the
+// plate going away mid-game means frames are passing through unprocessed. It is skipped,
+// FX still drawn, when the texture is too narrow to fit it whole.
+void DrawFxIndicator(unsigned int texture, int width, int height, bool dlss5Active = false);

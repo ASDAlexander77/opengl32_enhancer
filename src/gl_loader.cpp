@@ -266,3 +266,17 @@ const GlComputeApi& GetGlComputeApi() {
 unsigned int GetGlContextGeneration() {
     return g_contextGeneration;
 }
+
+void* GetGlProcAddressOptional(const char* name) {
+    PFNWGLGETPROCADDRESSPROC wglGetProcAddress = GetRealWglGetProcAddress();
+    void* fn = wglGetProcAddress ? reinterpret_cast<void*>(wglGetProcAddress(name)) : nullptr;
+    // wglGetProcAddress may answer 1, 2, 3 or -1 for "no" on some drivers.
+    if (fn == (void*)1 || fn == (void*)2 || fn == (void*)3 || fn == (void*)-1) {
+        fn = nullptr;
+    }
+    if (fn == nullptr) {
+        HMODULE real = GetRealOpenGL32Module();
+        fn = real ? reinterpret_cast<void*>(GetProcAddress(real, name)) : nullptr;
+    }
+    return fn;
+}

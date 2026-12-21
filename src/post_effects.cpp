@@ -1133,6 +1133,8 @@ void ApplySelectedEffect(void* hdc) {
     // A stage that another stage already performed inside its own pass this frame (acestonemap
     // fused into bloom - see bloom.h) - skipped when the loop reaches it.
     int fusedIntoPrevious = -1;
+    // Whether the dlss5 stage really produced this frame - drives the badge's DLSS5 plate.
+    bool dlss5Ran = false;
     for (int i = 0; i < config.stageCount; ++i) {
         EffectKind stage = config.stages[i];
         if (i == fusedIntoPrevious) {
@@ -1451,6 +1453,7 @@ void ApplySelectedEffect(void* hdc) {
                                        nrReprojection, jitterUvX, jitterUvY,
                                        jitterUvX * (float)dstW, jitterUvY * (float)dstH,
                                        nrParams);
+                    dlss5Ran = wrote;
                 }
                 break;
             }
@@ -1653,7 +1656,7 @@ void ApplySelectedEffect(void* hdc) {
     // windowWidth/windowHeight configured) - the badge is specifically about the effect=
     // pipeline having run, not about this proxy having touched the frame at all.
     if (config.fxIndicator && config.stageCount > 0) {
-        DrawFxIndicator(pair[cur], curWidth, curHeight);
+        DrawFxIndicator(pair[cur], curWidth, curHeight, dlss5Ran);
     }
 
     // Present: blit whichever texture ended up final back onto the real back buffer, at

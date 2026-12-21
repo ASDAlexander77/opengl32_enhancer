@@ -4,15 +4,17 @@
 
 // DLSS 5 - NVIDIA's DLSS 3D-Guided Neural Rendering ("DLSS-NR") - as a post-effect stage.
 // PROTOTYPE. The network cannot run in this process (see dlss5_ipc.h: x64-only, Vulkan/D3D12
-// only), so this stage packages the frame for dlss5_host.exe and waits for it to come back:
+// only), so this stage hands the frame to dlss5_host.exe. Two ways, chosen per run:
 //
-//   1. one compute pass writes this frame's color as gamma-encoded RGBA8 and a guide image of
-//      camera motion vectors plus raw depth;
-//   2. both are read back to the CPU straight into the shared-memory planes;
-//   3. the host runs DLSS-NR over them and writes the color plane back;
-//   4. the result is uploaded into dstTexture.
-// That is a synchronous CPU round trip through another process every frame - fine for judging
-// what the network does to this game, not how a shipping version would move the pixels.
+//   Zero-copy (when the host's Vulkan device is this GL context's GPU and the driver has
+//   GL_EXT_memory_object_win32 + GL_EXT_semaphore_win32): the host's images are imported as GL
+//   textures. One compute pass writes color, depth and motion straight into them (top-down, as
+//   the network wants), GL signals `ready`, the host evaluates on the GPU and signals `done`,
+//   GL waits on that ON THE GPU and a second pass writes the result into dstTexture. The CPU
+//   only carries a small request and its answer.
+//
+//   CPU fallback: the same pass, read back into shared-memory planes, the host uploads, runs
+//   DLSS-NR, reads back; the result is uploaded into dstTexture. Several full-frame copies.
 //
 // What DLSS-NR is given, and what it is not:
 //   - color: the image as the chain has it at this point, clamped to 0..1. DLSS-NR expects
@@ -40,7 +42,15 @@ struct Dlss5Params {
     float skinStrength;
     const char* hostPath;   // relative paths are resolved against this DLL's folder
     int timeoutMs;
+    const char* hostArgs = nullptr;  // extra host command line (tests: --fake-network)
+    bool allowZeroCopy = true;       // false forces the CPU path (tests)
 };
+
+// Which path the last ApplyDlss5 that produced a frame took (tests and logging).
+enum class Dlss5Path { None, ZeroCopy, Cpu };
+Dlss5Path LastDlss5Path();
+// Tests: what a --fake-network host read from the shared depth/motion images (see dlss5_ipc.h).
+void Dlss5HostProbe(float out[4]);
 
 // Runs the stage. srcTexture and dstTexture are width x height RGBA16F, depthTexture the frame's
 // depth at the same size. currentProjection is the frustum the depth was rendered with (jittered

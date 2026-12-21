@@ -194,6 +194,61 @@ int main() {
         gl.glDeleteTextures(1, &tex);
     }
 
+    // --- 5-8: the DLSS5 plate, left of FX. 256x64: FX origin (203,23); the DLSS5 plate is
+    // 99 wide with a 4px gap, so origin (100,23). Glyph cells are 18px apart from local x=6,
+    // the top glyph row is local y 24..26 (global y 47..49). ---
+    {
+        const int width = 256;
+        const int height = 64;
+        unsigned char* out = new unsigned char[(size_t)width * height * 4];
+        auto px = [&](int x, int y) { return out + ((size_t)y * width + x) * 4; };
+        auto white = [&](int x, int y) { unsigned char* p = px(x, y); return p[0] > 200 && p[1] > 200 && p[2] > 200; };
+        auto untouched = [&](int x, int y) {
+            unsigned char* p = px(x, y);
+            return abs((int)p[0] - 60) <= 1 && abs((int)p[1] - 120) <= 1 && abs((int)p[2] - 180) <= 1;
+        };
+
+        unsigned int tex = MakeTexture(gl, width, height);
+        FillFlat(gl, tex, width, height, 60, 120, 180);
+        DrawFxIndicator(tex, width, height, false);
+        ReadBack(gl, tex, width, height, out);
+        Check(untouched(107, 48), "dlss5 off: no DLSS5 plate left of FX");
+        Check(white(209, 48), "dlss5 off: FX still drawn");
+
+        FillFlat(gl, tex, width, height, 60, 120, 180);
+        DrawFxIndicator(tex, width, height, true);
+        Check(gl.glGetError() == GL_NO_ERROR, "dlss5 on: no GL error");
+        ReadBack(gl, tex, width, height, out);
+        // 'D' top row 11110: column 0 on. '5' top row 11111: column 4 on.
+        // 'S' top row 01111: column 0 OFF - a plate pixel, so the glyph table is really indexed.
+        Check(white(107, 48), "dlss5 on: 'D' top-left bit drawn white");
+        Check(white(178 + 13, 48), "dlss5 on: '5' top-right bit drawn white");
+        unsigned char* s0 = px(143, 48);
+        Check(s0[0] < 40 && s0[1] < 70 && s0[2] < 100, "dlss5 on: 'S' top-left bit is plate, not glyph");
+        Check(untouched(96, 48), "dlss5 on: left of the DLSS5 plate untouched");
+        Check(white(209, 48), "dlss5 on: FX still drawn");
+        gl.glDeleteTextures(1, &tex);
+        delete[] out;
+    }
+
+    // --- 9: too narrow for both plates - FX alone, DLSS5 skipped rather than clipped. ---
+    {
+        const int width = 128;
+        const int height = 64;
+        unsigned int tex = MakeTexture(gl, width, height);
+        FillFlat(gl, tex, width, height, 60, 120, 180);
+        DrawFxIndicator(tex, width, height, true);
+        unsigned char* out = new unsigned char[(size_t)width * height * 4];
+        ReadBack(gl, tex, width, height, out);
+        size_t left = ((size_t)48 * width + 20) * 4;
+        size_t glyph = ((size_t)48 * width + 85) * 4;
+        Check(abs((int)out[left] - 60) <= 1 && abs((int)out[left + 2] - 180) <= 1,
+              "narrow texture: no clipped DLSS5 plate");
+        Check(out[glyph] > 200, "narrow texture: FX still drawn");
+        delete[] out;
+        gl.glDeleteTextures(1, &tex);
+    }
+
     wglMakeCurrent(nullptr, nullptr);
     wglDeleteContext(hglrc);
     ReleaseDC(hwnd, hdc);

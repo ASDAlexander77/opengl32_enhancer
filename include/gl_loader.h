@@ -174,3 +174,8 @@ const GlComputeApi& GetGlComputeApi();
 // is current now would target unrelated objects. Call GetGlComputeApi() first, since that is
 // what detects the change and advances this counter.
 unsigned int GetGlContextGeneration();
+
+// An optional entry point by name - wglGetProcAddress on the real opengl32, then its plain
+// exports (GL 1.1). Null when the driver does not have it; unlike GetGlComputeApi() nothing is
+// logged, so callers can probe extensions quietly and decide for themselves.
+void* GetGlProcAddressOptional(const char* name);

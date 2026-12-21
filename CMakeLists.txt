@@ -135,6 +135,16 @@ add_executable(dlss5_stage_test src/dlss5_stage_test.cpp src/dlss5.cpp src/dlss5
 target_link_libraries(dlss5_stage_test opengl32 gdi32 user32)
 add_dependencies(dlss5_stage_test dlss5_fake_host)
 
+# The zero-copy path end to end against the REAL x64 host (host/, built separately with its own
+# preset) in --fake-network mode: shared images, both flips, motion sign, the semaphores. Skipped
+# (exit 77) when that host has not been built - see dlss5_zero_copy_test.cpp.
+add_executable(dlss5_zero_copy_test src/dlss5_zero_copy_test.cpp src/dlss5.cpp src/dlss5_ipc.cpp
+    src/gl_loader.cpp src/motion_blur.cpp src/modelview_capture.cpp src/projection_capture.cpp
+    src/world_capture.cpp src/config.cpp src/debug_log.cpp src/render_target.cpp)
+target_link_libraries(dlss5_zero_copy_test opengl32 gdi32 user32)
+target_compile_definitions(dlss5_zero_copy_test PRIVATE
+    DLSS5_HOST_EXE="${CMAKE_SOURCE_DIR}/host/build-x64/dlss5_host.exe")
+
 # Creates a real window (no GL context - this module never touches rendering) and checks
 # ApplyWindowSizeOverride() resizes its client area to config.h's windowWidth/windowHeight, only
 # when both are set - see window_override_test.cpp.
@@ -535,8 +545,10 @@ foreach(test_target
     render_target_gpu_test
     post_effects_test
     srgb_convert_test
-    dlss5_stage_test)
+    dlss5_stage_test
+    dlss5_zero_copy_test)
     add_test(NAME ${test_target} COMMAND ${test_target}
              WORKING_DIRECTORY $<TARGET_FILE_DIR:${test_target}>)
     set_tests_properties(${test_target} PROPERTIES LABELS gpu)
 endforeach()
+set_tests_properties(dlss5_zero_copy_test PROPERTIES SKIP_RETURN_CODE 77)

@@ -22,7 +22,8 @@ void Dlss5DoneEventName(uint32_t pid, char* out, int outSize) {
 
 // ---- Client ---------------------------------------------------------------------------------
 
-bool Dlss5Client::Launch(const char* hostExePath) {
+bool Dlss5Client::Launch(const char* hostExePath, const unsigned char* glDeviceUuid,
+                         const char* extraArgs) {
     Shutdown();
     pid_ = GetCurrentProcessId();
     char name[128];
@@ -55,8 +56,16 @@ bool Dlss5Client::Launch(const char* hostExePath) {
         return false;
     }
 
-    char commandLine[MAX_PATH + 64];
-    snprintf(commandLine, sizeof(commandLine), "\"%s\" --serve %u", hostExePath, pid_);
+    char uuidArg[48] = "";
+    if (glDeviceUuid) {
+        int n = snprintf(uuidArg, sizeof(uuidArg), " --gl-uuid ");
+        for (int i = 0; i < 16; ++i) {
+            n += snprintf(uuidArg + n, sizeof(uuidArg) - n, "%02x", glDeviceUuid[i]);
+        }
+    }
+    char commandLine[MAX_PATH + 256];
+    snprintf(commandLine, sizeof(commandLine), "\"%s\" --serve %u%s%s%s", hostExePath, pid_,
+             uuidArg, extraArgs ? " " : "", extraArgs ? extraArgs : "");
     STARTUPINFOA si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
@@ -146,12 +155,10 @@ bool Dlss5Client::Prepare(uint32_t width, uint32_t height, unsigned char** color
     return true;
 }
 
-bool Dlss5Client::Submit(const Dlss5Control& params, unsigned timeoutMs) {
-    if (!control_ || !data_ || State() != kDlss5HostReady) {
-        return false;
-    }
-    control_->width = dataWidth_;
-    control_->height = dataHeight_;
+uint32_t Dlss5Client::Send(const Dlss5Control& params, int32_t op, uint32_t width,
+                           uint32_t height) {
+    control_->width = width;
+    control_->height = height;
     control_->jitterX = params.jitterX;
     control_->jitterY = params.jitterY;
     control_->reset = params.reset;
@@ -161,30 +168,99 @@ bool Dlss5Client::Submit(const Dlss5Control& params, unsigned timeoutMs) {
     control_->model = params.model;
     control_->useAutoMask = params.useAutoMask;
     control_->skinStructureStrength = params.skinStructureStrength;
+    control_->op = op;
     control_->lastResult = 0;
     uint32_t seq = control_->requestSeq + 1;
     MemoryBarrier();
     control_->requestSeq = seq;
     SetEvent(requestEvent_);
+    return seq;
+}
 
+// The host's lastResult for `seq` (>= 0), or -1 = timeout or the host died.
+int Dlss5Client::WaitFor(uint32_t seq, unsigned timeoutMs) {
     // A done event for an earlier, abandoned request can still be pending: drain those until
     // this one's answer arrives or the time runs out.
     DWORD start = GetTickCount();
     for (;;) {
+        MemoryBarrier();
+        if (control_->completedSeq == seq) {
+            return control_->lastResult;
+        }
         DWORD elapsed = GetTickCount() - start;
         if (elapsed >= timeoutMs) {
-            return false;
+            return -1;
         }
         HANDLE waits[2] = {doneEvent_, hostProcess_};
         DWORD r = WaitForMultipleObjects(hostProcess_ ? 2 : 1, waits, FALSE, timeoutMs - elapsed);
         if (r != WAIT_OBJECT_0) {
-            return false;  // timeout, or the host died - State() reports the latter next call
-        }
-        MemoryBarrier();
-        if (control_->completedSeq == seq) {
-            return control_->lastResult != 0;
+            return -1;  // timeout, or the host died - State() reports the latter next call
         }
     }
+}
+
+bool Dlss5Client::Submit(const Dlss5Control& params, unsigned timeoutMs) {
+    if (!control_ || !data_ || State() != kDlss5HostReady) {
+        return false;
+    }
+    uint32_t seq = Send(params, kDlss5OpCpuFrame, dataWidth_, dataHeight_);
+    return WaitFor(seq, timeoutMs) == 1;
+}
+
+uint32_t Dlss5Client::LastSentSeq() const {
+    return control_ ? control_->requestSeq : 0;
+}
+
+void Dlss5Client::Probe(float out[4]) const {
+    for (int i = 0; i < 4; ++i) {
+        out[i] = control_ ? control_->probe[i] : 0.0f;
+    }
+}
+
+int Dlss5Client::LastResult() const {
+    return control_ ? control_->lastResult : 0;
+}
+
+bool Dlss5Client::GpuCapable() const {
+    return control_ && control_->hostState == kDlss5HostReady && control_->gpuCapable != 0;
+}
+
+bool Dlss5Client::Idle() const {
+    if (!control_) {
+        return false;
+    }
+    MemoryBarrier();
+    return control_->completedSeq == control_->requestSeq;
+}
+
+bool Dlss5Client::RequestGpuSetup(uint32_t width, uint32_t height) {
+    if (!control_ || !Idle() || State() != kDlss5HostReady || width == 0 || height == 0) {
+        return false;
+    }
+    Dlss5Control none = {};
+    Send(none, kDlss5OpGpuSetup, width, height);
+    return true;
+}
+
+bool Dlss5Client::TakeSharedInfo(Dlss5Control& out) {
+    if (!control_ || !Idle()) {
+        return false;
+    }
+    MemoryBarrier();
+    if (control_->sharedGeneration == 0 || control_->sharedGeneration == takenGeneration_) {
+        return false;
+    }
+    takenGeneration_ = control_->sharedGeneration;
+    out = *control_;
+    return true;
+}
+
+int Dlss5Client::SubmitGpu(const Dlss5Control& params, unsigned timeoutMs) {
+    if (!control_ || !Idle() || State() != kDlss5HostReady) {
+        return -1;
+    }
+    uint32_t seq = Send(params, kDlss5OpGpuFrame, control_->sharedWidth, control_->sharedHeight);
+    return WaitFor(seq, timeoutMs);
 }
 
 void Dlss5Client::Shutdown() {
@@ -220,12 +296,13 @@ void Dlss5Client::Shutdown() {
         doneEvent_ = nullptr;
     }
     dataWidth_ = dataHeight_ = 0;
+    takenGeneration_ = 0;
 }
 
 // ---- Server -----------------------------------------------------------------------------------
 
 int Dlss5ServeGame(uint32_t gamePid, Dlss5HostState initialState, const char* failMessage,
-                   Dlss5ProcessFn process, void* user) {
+                   Dlss5ProcessFn process, void* user, Dlss5GpuFn gpu, int32_t gpuCapable) {
     char name[128];
     HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, gamePid);
     if (!game) {
@@ -258,6 +335,7 @@ int Dlss5ServeGame(uint32_t gamePid, Dlss5HostState initialState, const char* fa
         return 1;
     }
     control->hostMessage[0] = '\0';
+    control->gpuCapable = gpu ? gpuCapable : 0;
     MemoryBarrier();
     control->hostState = kDlss5HostReady;
 
@@ -273,6 +351,14 @@ int Dlss5ServeGame(uint32_t gamePid, Dlss5HostState initialState, const char* fa
         }
         MemoryBarrier();
         uint32_t seq = control->requestSeq;
+        if (control->op != kDlss5OpCpuFrame) {
+            int32_t result = gpu ? gpu(user, control) : 0;
+            control->lastResult = result;
+            MemoryBarrier();
+            control->completedSeq = seq;
+            SetEvent(doneEvent);
+            continue;
+        }
         uint32_t w = control->width, h = control->height;
         uint32_t generation = control->dataGeneration;
         bool ok = false;

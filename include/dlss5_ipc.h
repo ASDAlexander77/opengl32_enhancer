@@ -10,11 +10,21 @@
 // the two, which is why it uses only fixed-width types: the same struct is compiled 32-bit on
 // one side and 64-bit on the other, and must lay out identically in both.
 //
-// Prototype transport, on purpose: the proxy reads the frame back to the CPU, the host uploads it,
-// runs the network, and reads the result back for the proxy to upload again. That is several
-// full-frame copies per frame. A zero-copy version (Vulkan-exported memory imported into GL with
-// GL_EXT_memory_object_win32, plus shared semaphores) is the obvious follow-up; this file is
-// shaped so only the data plane would change.
+// Two data planes:
+//   - Zero-copy (op GpuSetup/GpuFrame), used whenever the host's Vulkan device is the GL
+//     context's GPU. The host allocates the four images DLSS-NR reads and writes as exportable
+//     dedicated memory, plus two exportable binary semaphores, and duplicates their NT handles
+//     into the game process; the proxy imports them with GL_EXT_memory_object_win32 /
+//     GL_EXT_semaphore_win32 (the nvpro-samples gl_vk_simple_interop pattern, across processes).
+//     Per frame the proxy writes the inputs, signals `ready` from GL, and sends the request; the
+//     host submits [wait ready, evaluate, signal done] and answers as soon as that is SUBMITTED,
+//     not finished; GL then waits on `done` on the GPU. Nothing crosses the CPU.
+//     Binary semaphores must stay paired. A GpuFrame answer says whether `done` was signalled
+//     (lastResult 1 or 2); if so the proxy waits on it exactly once, late if it had already
+//     given up on the request. If not (0 - the default, so a host that does not know the op is
+//     safe), GL must NOT wait - it would block the game's GPU queue for good - and the proxy
+//     drops the shared set instead, since its `ready` was left signalled.
+//   - CPU (op CpuFrame), the fallback: the frame goes through the data mapping below.
 //
 // Two mappings and two events, all named after the GAME's process id, so two games running at
 // once never meet:
@@ -32,16 +42,36 @@
 //   depth   width*height float, hardware depth 0..1, NOT inverted (near = 0)
 //   motion  width*height float2, pixels, previous minus current, in GL's y-up convention
 
+#include <stddef.h>
 #include <stdint.h>
 
 const uint32_t kDlss5Magic = 0x35534C44u; // "DLS5"
-const uint32_t kDlss5Version = 1;
+const uint32_t kDlss5Version = 2;
 
 enum Dlss5HostState : int32_t {
     kDlss5HostStarting = 0,  // launched, not yet through NGX init
     kDlss5HostReady = 1,     // NGX up and DLSS-NR available; frames are accepted
     kDlss5HostFailed = 2,    // gave up for good; hostMessage says why. The proxy stops asking.
 };
+
+enum Dlss5Op : int32_t {
+    kDlss5OpCpuFrame = 0,  // planes in the data mapping, result written back into color
+    kDlss5OpGpuSetup = 1,  // (re)create the shared images for width x height; publishes shared*
+    kDlss5OpGpuFrame = 2,  // the shared images hold this frame; answered once submitted
+};
+
+// Shared image slots, in this order everywhere (handles, sizes, GL textures).
+enum Dlss5SharedImage { kDlss5Color = 0, kDlss5Depth = 1, kDlss5Motion = 2, kDlss5Output = 3,
+                        kDlss5SharedImageCount = 4 };
+
+// Shared images are TOP-DOWN (row 0 = top of the screen), as the network wants them; the proxy
+// flips while packing and unpacking. Formats (Vulkan / GL):
+//   color   R8G8B8A8_UNORM / GL_RGBA8, gamma-encoded
+//   depth   R32_SFLOAT     / GL_R32F,  hardware depth, near = 0
+//   motion  R32G32_SFLOAT  / GL_RG32F, pixels, previous minus current, y DOWN
+//   output  R8G8B8A8_UNORM / GL_RGBA8
+// Layout hand-over: the proxy signals `ready` with the inputs in SHADER_READ_ONLY and the
+// output in GENERAL; the host leaves everything in SHADER_READ_ONLY when it signals `done`.
 
 struct Dlss5Control {
     uint32_t magic;
@@ -61,16 +91,40 @@ struct Dlss5Control {
     int32_t model;                // 0..2: models A, B, C
     int32_t useAutoMask;
     float skinStructureStrength;
+    int32_t op;                   // Dlss5Op
 
     // Sequencing. The proxy bumps requestSeq and signals; the host processes, copies requestSeq
     // into completedSeq and signals done. A done event whose completedSeq is not the one the
     // proxy is waiting for is a stale one from a request it already gave up on.
     volatile uint32_t requestSeq;
     volatile uint32_t completedSeq;
-    volatile int32_t lastResult;  // 1 = color now holds the network's output, 0 = untouched
+    volatile int32_t lastResult;  // CpuFrame: 1 = color holds the output. GpuSetup: 1 = shared*
+                                  // published. GpuFrame: 1 = evaluate submitted, `done` will
+                                  // follow it; GpuFrame: 2 = evaluated, `done` signalled; 1 = `done`
+                                  // signalled, output untouched; 0 = nothing signalled.
+    int32_t gpuCapable;           // host: 1 = its Vulkan device is the GL device and can export
+
+    // Published by the host on a successful GpuSetup. Handles are valid in the GAME process
+    // (duplicated into it); the proxy closes them once imported or discarded.
+    uint32_t sharedGeneration;
+    uint32_t sharedWidth;
+    uint32_t sharedHeight;
+    uint32_t sharedPad;
+    uint64_t memoryHandle[kDlss5SharedImageCount];
+    uint64_t memorySize[kDlss5SharedImageCount];
+    uint64_t readySemaphore;      // GL signals, Vulkan waits
+    uint64_t doneSemaphore;       // Vulkan signals, GL waits
+
+    // Test hook: a host run with --fake-network reports what it read from the shared depth and
+    // motion images at top-down pixel (1, 2): depth, motion.x, motion.y.
+    float probe[4];
 
     char hostMessage[256];        // a human-readable reason, NUL-terminated, from the host
 };
+
+// The struct is compiled 32-bit in the proxy and 64-bit in the host: pin the layout.
+static_assert(sizeof(Dlss5Control) == 448, "Dlss5Control layout must match across arches");
+static_assert(offsetof(Dlss5Control, memoryHandle) == 96, "uint64 fields must stay 8-aligned");
 
 // Byte offsets of the three planes, and the total size of a data mapping for width x height.
 inline uint64_t Dlss5ColorOffset(uint32_t, uint32_t) { return 0; }
@@ -95,7 +149,11 @@ public:
     // Creates the control mapping and both events for this process, then launches
     // `hostExePath --serve <this pid>`. False if any of that failed (the reason is logged); the
     // caller then treats the stage as unavailable for the rest of the process.
-    bool Launch(const char* hostExePath);
+    // `glDeviceUuid` (16 bytes, GL_DEVICE_UUID_EXT) lets the host pick the same GPU and offer
+    // zero-copy; null means CPU frames only. `extraArgs` (may be null) is appended to the host's
+    // command line - tests use it for --fake-network.
+    bool Launch(const char* hostExePath, const unsigned char* glDeviceUuid = nullptr,
+                const char* extraArgs = nullptr);
 
     // Starting until the host finishes NGX init; Failed also when the host process has exited.
     Dlss5HostState State();
@@ -113,6 +171,29 @@ public:
     // timeoutMs. True only if the host answered THIS request and wrote color.
     bool Submit(const Dlss5Control& params, unsigned timeoutMs);
 
+    // Last sequence number this side sent (for the late `done` wait after a timeout).
+    uint32_t LastSentSeq() const;
+
+    // ---- Zero-copy -------------------------------------------------------------------------
+    // The host said it can share images with this GL device.
+    bool GpuCapable() const;
+    // No request outstanding (the host has answered the last one sent). Never waits.
+    bool Idle() const;
+    // Sends a GpuSetup for width x height and returns at once; the answer shows up as a new
+    // SharedInfo() once Idle(). False if not Idle() or the host is not Ready.
+    bool RequestGpuSetup(uint32_t width, uint32_t height);
+    // The last published shared set; false if none was published since the last call (each
+    // generation is handed out once, so its handles are closed exactly once).
+    bool TakeSharedInfo(Dlss5Control& out);
+    // Sends a GpuFrame (per-frame fields from `params`, size from the shared set) and waits up
+    // to timeoutMs for the host to SUBMIT it: the host's lastResult (2/1/0, see above), or -1 =
+    // no answer in time or the host died.
+    int SubmitGpu(const Dlss5Control& params, unsigned timeoutMs);
+    // lastResult of the newest answered request (meaningful once Idle()).
+    int LastResult() const;
+    // The host's probe values (a --fake-network host only; see Dlss5Control::probe).
+    void Probe(float out[4]) const;
+
     // Closes everything and ends the host. Safe to call twice.
     void Shutdown();
 
@@ -127,6 +208,10 @@ private:
     void* doneEvent_ = nullptr;
     void* hostProcess_ = nullptr;
     uint32_t pid_ = 0;
+    uint32_t takenGeneration_ = 0;
+
+    uint32_t Send(const Dlss5Control& params, int32_t op, uint32_t width, uint32_t height);
+    int WaitFor(uint32_t seq, unsigned timeoutMs);
 };
 
 // ---- Host side (dlss5_host.exe and the test fake host) ------------------------------------
@@ -136,9 +221,16 @@ private:
 typedef bool (*Dlss5ProcessFn)(void* user, const Dlss5Control& request, unsigned char* color,
                                const float* depth, const float* motion);
 
+// What a host does with a GpuSetup or GpuFrame request: reads the request fields from, and
+// publishes shared* / probe into, the live control block. Returns lastResult.
+typedef int32_t (*Dlss5GpuFn)(void* user, Dlss5Control* control);
+
 // Serves the game process `gamePid` until it exits (or its control mapping disappears): opens
 // the objects the proxy made, reports `initialState` (Ready, or Failed with `failMessage`), then
 // processes each request through `process`. Returns the process exit code. A Failed host keeps
 // running only long enough to publish why, then returns.
+// GpuSetup/GpuFrame requests go to `gpu` (null: answered with lastResult 0); `gpuCapable` is
+// published alongside Ready.
 int Dlss5ServeGame(uint32_t gamePid, Dlss5HostState initialState, const char* failMessage,
-                   Dlss5ProcessFn process, void* user);
+                   Dlss5ProcessFn process, void* user, Dlss5GpuFn gpu = nullptr,
+                   int32_t gpuCapable = 0);
