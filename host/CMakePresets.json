@@ -1,0 +1,26 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "x64-host",
+      "displayName": "x64 DLSS 5 host (Ninja, Release)",
+      "description": "Builds dlss5_host.exe, the x64 Vulkan process that runs DLSS-NR for the 32-bit proxy. Same toolchain as the parent project's x86 preset, x64 flavour; bump the version strings together.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "C:/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe",
+        "CMAKE_LINKER": "C:/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/link.exe",
+        "CMAKE_MT": "C:/Program Files (x86)/Windows Kits/10/bin/10.0.28000.0/x64/mt.exe",
+        "CMAKE_RC_COMPILER": "C:/Program Files (x86)/Windows Kits/10/bin/10.0.28000.0/x64/rc.exe"
+      },
+      "environment": {
+        "INCLUDE": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.52.37025\\include;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.28000.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.28000.0\\um;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.28000.0\\shared",
+        "LIB": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.52.37025\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.28000.0\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.28000.0\\ucrt\\x64",
+        "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.52.37025\\bin\\Hostx64\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.28000.0\\x64;$penv{PATH}"
+      }
+    }
+  ],
+  "buildPresets": [ { "name": "x64-host", "configurePreset": "x64-host" } ]
+}

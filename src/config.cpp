@@ -123,6 +123,7 @@ const StageName kStageNames[] = {
     {EffectKind::Ssr,                 "ssr"},
     {EffectKind::MotionBlur,          "motionblur"},
     {EffectKind::Gamma,               "gamma"},
+    {EffectKind::Dlss5,               "dlss5"},
 };
 const int kStageNameCount = (int)(sizeof(kStageNames) / sizeof(kStageNames[0]));
 
@@ -356,6 +357,8 @@ bool StageNeedsWorldCapture(EffectKind stage) {
         case EffectKind::Ssr:
         case EffectKind::LightShafts:
         case EffectKind::DepthVignette:
+        // dlss5 runs over the whole frame, HUD included; the HUD restore puts those pixels back.
+        case EffectKind::Dlss5:
             return true;
         default:
             return false;
@@ -479,6 +482,22 @@ AnaxConfig ParseConfigFile(const char* path) {
             config.brightness = ParseClampedFloat(value, 0.0f, 2.0f, config.brightness, "brightness");
         } else if (strcmp(key, "ditherStrength") == 0) {
             config.ditherStrength = ParseClampedFloat(value, 0.0f, 1.0f, config.ditherStrength, "ditherStrength");
+        } else if (strcmp(key, "dlss5Intensity") == 0) {
+            config.dlss5Intensity = ParseClampedFloat(value, 0.0f, 1.0f, config.dlss5Intensity, "dlss5Intensity");
+        } else if (strcmp(key, "dlss5ToneStrength") == 0) {
+            config.dlss5ToneStrength = ParseClampedFloat(value, 0.0f, 1.0f, config.dlss5ToneStrength, "dlss5ToneStrength");
+        } else if (strcmp(key, "dlss5StructureStrength") == 0) {
+            config.dlss5StructureStrength = ParseClampedFloat(value, 0.0f, 1.0f, config.dlss5StructureStrength, "dlss5StructureStrength");
+        } else if (strcmp(key, "dlss5Model") == 0) {
+            config.dlss5Model = ParseClampedInt(value, 0, 2, config.dlss5Model, "dlss5Model");
+        } else if (strcmp(key, "dlss5AutoMask") == 0) {
+            config.dlss5AutoMask = ParseBool(value, config.dlss5AutoMask, "dlss5AutoMask");
+        } else if (strcmp(key, "dlss5SkinStrength") == 0) {
+            config.dlss5SkinStrength = ParseClampedFloat(value, 0.0f, 1.0f, config.dlss5SkinStrength, "dlss5SkinStrength");
+        } else if (strcmp(key, "dlss5HostPath") == 0) {
+            CopyStringValue(config.dlss5HostPath, sizeof(config.dlss5HostPath), value, "dlss5HostPath");
+        } else if (strcmp(key, "dlss5TimeoutMs") == 0) {
+            config.dlss5TimeoutMs = ParseClampedInt(value, 5, 2000, config.dlss5TimeoutMs, "dlss5TimeoutMs");
         } else if (strcmp(key, "nrIntensity") == 0) {
             config.nrIntensity = ParseClampedFloat(value, 0.0f, 1.0f, config.nrIntensity, "nrIntensity");
         } else if (strcmp(key, "nrPasses") == 0) {
@@ -668,6 +687,16 @@ AnaxConfig ParseConfigFile(const char* path) {
            config.frameDumpKey, config.frameDumpPath, config.cameraLogInterval,
            config.fxIndicator ? "true" : "false", config.anisotropy,
            EffectNameFor(config.textureEffect), config.srgbCorrect ? "true" : "false");
+    bool dlss5Listed = false;
+    for (int i = 0; i < config.stageCount; ++i) {
+        dlss5Listed = dlss5Listed || config.stages[i] == EffectKind::Dlss5;
+    }
+    if (dlss5Listed) printf("[opengl32_enh_cpp] config: dlss5Intensity=%.3f, dlss5ToneStrength=%.3f, "
+           "dlss5StructureStrength=%.3f, dlss5Model=%d, dlss5AutoMask=%s, dlss5SkinStrength=%.3f, "
+           "dlss5HostPath='%s', dlss5TimeoutMs=%d\n",
+           config.dlss5Intensity, config.dlss5ToneStrength, config.dlss5StructureStrength,
+           config.dlss5Model, config.dlss5AutoMask ? "true" : "false", config.dlss5SkinStrength,
+           config.dlss5HostPath, config.dlss5TimeoutMs);
     return config;
 }
 

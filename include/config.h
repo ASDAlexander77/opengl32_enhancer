@@ -33,6 +33,7 @@ enum class EffectKind {
     Ssr,
     MotionBlur,
     Gamma,
+    Dlss5,
 };
 
 // Plenty of headroom for the real stages, even if a config lists some of them twice.
@@ -151,6 +152,20 @@ struct AnaxConfig {
     // passthrough. See gamma.h for why brightness is a gain and not an additive offset.
     float gamma = 1.0f;                        // Gamma
     float brightness = 1.0f;                   // Gamma
+
+    // Dlss5: NVIDIA DLSS 5 (DLSS 3D-Guided Neural Rendering), run out of process by the x64
+    // dlss5_host.exe - see dlss5.h and dlss5_ipc.h. The four strengths and the model are
+    // DLSS-NR's own parameters, passed through unchanged.
+    float dlss5Intensity = 1.0f;               // Dlss5, 0..1, how much of the network's look
+    float dlss5ToneStrength = 0.5f;            // Dlss5, 0..1
+    float dlss5StructureStrength = 0.5f;       // Dlss5, 0..1
+    int dlss5Model = 0;                        // Dlss5, 0..2: models A, B, C
+    bool dlss5AutoMask = false;                // Dlss5, the network's own skin/face mask
+    float dlss5SkinStrength = 0.5f;            // Dlss5, 0..1, with dlss5AutoMask only
+    // The host executable; relative to this DLL's own folder unless absolute.
+    char dlss5HostPath[256] = "dlss5_host.exe";
+    // How long one frame may wait for the host before it passes through untouched.
+    int dlss5TimeoutMs = 100;                  // Dlss5, 5..2000
 
     // Writes the current frame (color + depth + the captured projection) to frameDumpPath when
     // this virtual-key code is pressed, for the standalone config editor to load and tune

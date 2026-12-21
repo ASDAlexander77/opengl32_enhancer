@@ -100,6 +100,33 @@ int main() {
         Check(!off.srgbCorrect, "srgbCorrect=0 turns it off");
     }
 
+    // dlss5 (the DLSS 5 prototype - see dlss5.h): the stage name and every key, with the
+    // numeric ones clamped to their documented ranges.
+    {
+        WriteFixture("config_test_dlss5.ini",
+            "effect=taa, DLSS5\n"
+            "dlss5Intensity=0.25\n"
+            "dlss5ToneStrength=2.0\n"
+            "dlss5StructureStrength=0.75\n"
+            "dlss5Model=7\n"
+            "dlss5AutoMask=true\n"
+            "dlss5SkinStrength=0.4\n"
+            "dlss5HostPath=C:\\tools\\dlss5_host.exe\n"
+            "dlss5TimeoutMs=1\n");
+        AnaxConfig config = ParseConfigFile("config_test_dlss5.ini");
+        const EffectKind expected[] = {EffectKind::Taa, EffectKind::Dlss5};
+        CheckStages(config, expected, 2, "dlss5 parses as a stage name, case-insensitively");
+        Check(config.dlss5Intensity == 0.25f, "parses dlss5Intensity=0.25");
+        Check(config.dlss5ToneStrength == 1.0f, "clamps dlss5ToneStrength=2.0 to 1");
+        Check(config.dlss5StructureStrength == 0.75f, "parses dlss5StructureStrength=0.75");
+        Check(config.dlss5Model == 2, "clamps dlss5Model=7 to 2");
+        Check(config.dlss5AutoMask, "parses dlss5AutoMask=true");
+        Check(config.dlss5SkinStrength == 0.4f, "parses dlss5SkinStrength=0.4");
+        Check(strcmp(config.dlss5HostPath, "C:\\tools\\dlss5_host.exe") == 0, "parses dlss5HostPath");
+        Check(config.dlss5TimeoutMs == 5, "clamps dlss5TimeoutMs=1 to 5");
+        Check(strcmp(EffectNameFor(EffectKind::Dlss5), "dlss5") == 0, "EffectNameFor(Dlss5) is dlss5");
+    }
+
     // The whole pipeline in one list, in a non-default order, with mixed case and stray
     // spaces around the commas.
     {

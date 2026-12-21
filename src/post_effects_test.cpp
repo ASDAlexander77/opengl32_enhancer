@@ -152,6 +152,7 @@ bool CheckDepthStageSet() {
         {EffectKind::Ssr,                 true,  "ssr"},
         {EffectKind::MotionBlur,          true,  "motionblur"},
         {EffectKind::Taa,                 true,  "taa"},
+        {EffectKind::Dlss5,               true,  "dlss5"},
         // A sample of stages that read colour only. If one of these ever starts reporting true
         // the pipeline pays for a depth blit every frame that does not need one.
         {EffectKind::Bloom,               false, "bloom"},
@@ -204,6 +205,7 @@ bool CheckDepthStageSkipSet() {
         {EffectKind::Fog,                 true,  "fog"},
         {EffectKind::Ssr,                 true,  "ssr"},
         {EffectKind::MotionBlur,          true,  "motionblur"},
+        {EffectKind::Dlss5,               true,  "dlss5"},
         // The exemption, and the whole point of this table.
         {EffectKind::Taa,                 false, "taa"},
         // Stages that never wanted depth are not in the skip set either - they never reach the
@@ -245,6 +247,8 @@ bool CheckWorldCaptureStageSet() {
         {EffectKind::Fog,                 true,  "fog"},
         {EffectKind::Ssr,                 true,  "ssr"},
         {EffectKind::LightShafts,         true,  "lightshafts"},
+        // Runs over the HUD too, so it needs the mask to put the HUD back.
+        {EffectKind::Dlss5,               true,  "dlss5"},
         // A sample of stages that don't need it. If one of these ever starts reporting true the
         // pipeline pays for a full-resolution capture and a permanent texture every frame that
         // does not need one.
@@ -489,6 +493,8 @@ bool CheckColorSpaceFor() {
          "it exists to hide the quantisation of the final 8-bit write"},
         {EffectKind::Gamma, ColorSpace::Display,
          "an output correction - it should act on what is about to be shown"},
+        {EffectKind::Dlss5, ColorSpace::Display,
+         "DLSS-NR is trained on tone-mapped, gamma-encoded SDR"},
 
         // acestonemap is the one most likely to be got wrong, so it is pinned with its
         // reasoning: the Narkowicz fit maps linear light into a display-referred RANGE whose
@@ -532,8 +538,8 @@ bool CheckColorSpaceFor() {
     // The count is asserted, not assumed. Adding an EffectKind without adding a row here
     // would otherwise leave the new stage's space silently unpinned, which is the whole
     // failure this table exists to prevent.
-    ok = Check((int)(sizeof(rows) / sizeof(rows[0])) == 25,
-               "all 25 EffectKind values have a pinned colour space") && ok;
+    ok = Check((int)(sizeof(rows) / sizeof(rows[0])) == 26,
+               "all 26 EffectKind values have a pinned colour space") && ok;
     return ok;
 }
 

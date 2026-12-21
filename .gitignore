@@ -3,3 +3,6 @@
 /build*/
 /config_test_*.ini
 /build_output.txt
+
+# DLSS 5 host build output (host/); its SDK DLL is copied there and must never be committed.
+/host/build*/

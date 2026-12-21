@@ -44,7 +44,7 @@ endif()
 # Plain C++ proxy - see generators/gen_wrapper_cpp.py. Exports under the real function
 # names via the .def file (a __declspec(dllexport) alone would get __stdcall's "@N"
 # decoration on x86, which wouldn't match what a host app imports by name).
-add_library(${WRAPPER_NAME_CXX} SHARED src/wrapper.cpp src/pixel_invert.cpp src/config.cpp src/debug_log.cpp src/gl_loader.cpp src/post_effects.cpp src/bilinear_upscale.cpp src/nis_effect.cpp src/hdr_look.cpp src/bloom.cpp src/lut_grading.cpp src/vignette.cpp src/depth_vignette.cpp src/ssao.cpp src/dof.cpp src/fog.cpp src/light_shafts.cpp src/ssr.cpp src/projection_capture.cpp src/modelview_capture.cpp src/world_capture.cpp src/motion_blur.cpp src/frame_dump.cpp src/chromatic_aberration.cpp src/taa.cpp src/taa_jitter.cpp src/dither.cpp src/gamma.cpp src/texture_effect.cpp src/texture_filter.cpp src/texture_mipmap.cpp src/smaa.cpp src/fsr.cpp src/cas.cpp src/nr.cpp src/local_contrast.cpp src/fx_indicator.cpp src/window_override.cpp src/render_target.cpp src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp src/dll_init.cpp)
+add_library(${WRAPPER_NAME_CXX} SHARED src/wrapper.cpp src/pixel_invert.cpp src/config.cpp src/debug_log.cpp src/gl_loader.cpp src/post_effects.cpp src/bilinear_upscale.cpp src/nis_effect.cpp src/hdr_look.cpp src/bloom.cpp src/lut_grading.cpp src/vignette.cpp src/depth_vignette.cpp src/ssao.cpp src/dof.cpp src/fog.cpp src/light_shafts.cpp src/ssr.cpp src/projection_capture.cpp src/modelview_capture.cpp src/world_capture.cpp src/motion_blur.cpp src/frame_dump.cpp src/chromatic_aberration.cpp src/taa.cpp src/taa_jitter.cpp src/dither.cpp src/gamma.cpp src/texture_effect.cpp src/texture_filter.cpp src/texture_mipmap.cpp src/smaa.cpp src/fsr.cpp src/cas.cpp src/nr.cpp src/local_contrast.cpp src/fx_indicator.cpp src/window_override.cpp src/render_target.cpp src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp src/dll_init.cpp src/dlss5.cpp src/dlss5_ipc.cpp)
 set_target_properties(${WRAPPER_NAME_CXX} PROPERTIES
     LINK_FLAGS "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/src/wrapper.def"
 )
@@ -120,6 +120,20 @@ add_executable(depth_view_test src/depth_view_test.cpp src/depth_view.cpp src/fr
 # entry point it needs - see gl_loader_test.cpp.
 add_executable(gl_loader_test src/gl_loader_test.cpp src/gl_loader.cpp)
 target_link_libraries(gl_loader_test opengl32 gdi32 user32)
+
+# The DLSS 5 transport (dlss5_ipc.h) against a GPU-free fake host: launch, every plane both
+# ways, resize, and a host that is missing, fails, is slow or dies - see dlss5_ipc_test.cpp.
+# The real host (host/, x64, Vulkan + NGX) cannot be built here: this build is x86.
+add_executable(dlss5_fake_host src/dlss5_fake_host.cpp src/dlss5_ipc.cpp)
+add_executable(dlss5_ipc_test src/dlss5_ipc_test.cpp src/dlss5_ipc.cpp)
+add_dependencies(dlss5_ipc_test dlss5_fake_host)
+# The stage's GL half - pack shader, readbacks, camera motion vectors, upload - against the same
+# fake host and a real GL context - see dlss5_stage_test.cpp.
+add_executable(dlss5_stage_test src/dlss5_stage_test.cpp src/dlss5.cpp src/dlss5_ipc.cpp
+    src/gl_loader.cpp src/motion_blur.cpp src/modelview_capture.cpp src/projection_capture.cpp
+    src/world_capture.cpp src/config.cpp src/debug_log.cpp src/render_target.cpp)
+target_link_libraries(dlss5_stage_test opengl32 gdi32 user32)
+add_dependencies(dlss5_stage_test dlss5_fake_host)
 
 # Creates a real window (no GL context - this module never touches rendering) and checks
 # ApplyWindowSizeOverride() resizes its client area to config.h's windowWidth/windowHeight, only
@@ -380,7 +394,7 @@ add_executable(post_effects_test src/post_effects_test.cpp src/post_effects.cpp 
     src/pixel_invert.cpp src/bilinear_upscale.cpp src/nis_effect.cpp src/hdr_look.cpp src/bloom.cpp src/lut_grading.cpp
     src/vignette.cpp src/depth_vignette.cpp src/ssao.cpp src/dof.cpp src/fog.cpp src/light_shafts.cpp src/ssr.cpp src/projection_capture.cpp src/modelview_capture.cpp src/world_capture.cpp src/motion_blur.cpp src/frame_dump.cpp
     src/chromatic_aberration.cpp src/taa.cpp src/taa_jitter.cpp src/dither.cpp src/gamma.cpp src/smaa.cpp src/fsr.cpp src/cas.cpp src/nr.cpp
-    src/local_contrast.cpp src/fx_indicator.cpp src/window_override.cpp src/render_target.cpp src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp)
+    src/local_contrast.cpp src/fx_indicator.cpp src/window_override.cpp src/render_target.cpp src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp src/dlss5.cpp src/dlss5_ipc.cpp)
 target_link_libraries(post_effects_test opengl32 gdi32 user32)
 # post_effects_test resolves opengl32_enhancer.ini (and any lutPath it names) next to its own .exe
 # - see config.cpp's GetIniPathNextToThisModule. Copy the real files there after each build so
@@ -408,7 +422,7 @@ add_executable(config_editor WIN32
     src/pixel_invert.cpp src/bilinear_upscale.cpp src/nis_effect.cpp src/hdr_look.cpp src/bloom.cpp src/lut_grading.cpp
     src/vignette.cpp src/depth_vignette.cpp src/ssao.cpp src/dof.cpp src/fog.cpp src/light_shafts.cpp src/ssr.cpp src/chromatic_aberration.cpp src/taa.cpp src/taa_jitter.cpp src/dither.cpp src/gamma.cpp
     src/smaa.cpp src/fsr.cpp src/cas.cpp src/nr.cpp src/local_contrast.cpp src/fx_indicator.cpp src/window_override.cpp src/render_target.cpp
-    src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp
+    src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp src/dlss5.cpp src/dlss5_ipc.cpp
     src/depth_view.cpp
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_draw.cpp
@@ -482,7 +496,8 @@ foreach(test_target
     taa_jitter_test
     projection_capture_test
     texture_mipmap_test
-    render_target_test)
+    render_target_test
+    dlss5_ipc_test)
     add_test(NAME ${test_target} COMMAND ${test_target}
              WORKING_DIRECTORY $<TARGET_FILE_DIR:${test_target}>)
 endforeach()
@@ -519,7 +534,8 @@ foreach(test_target
     texture_mipmap_gpu_test
     render_target_gpu_test
     post_effects_test
-    srgb_convert_test)
+    srgb_convert_test
+    dlss5_stage_test)
     add_test(NAME ${test_target} COMMAND ${test_target}
              WORKING_DIRECTORY $<TARGET_FILE_DIR:${test_target}>)
     set_tests_properties(${test_target} PROPERTIES LABELS gpu)

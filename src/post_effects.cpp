@@ -46,6 +46,7 @@
 #include "ssr.h"
 #include "ssao.h"
 #include "motion_blur.h"
+#include "dlss5.h"
 #include "world_capture.h"
 #include "modelview_capture.h"
 #include "projection_capture.h"
@@ -434,6 +435,7 @@ bool IsSceneSpaceStage(EffectKind stage) {
         case EffectKind::LightShafts:
         case EffectKind::DepthVignette:
         case EffectKind::MotionBlur:
+        case EffectKind::Dlss5:
             return true;
         default:
             return false;
@@ -553,6 +555,7 @@ bool StageNeedsDepth(EffectKind stage) {
         case EffectKind::Fog:
         case EffectKind::Ssr:
         case EffectKind::MotionBlur:
+        case EffectKind::Dlss5:
         case EffectKind::Taa:
             return true;
         default:
@@ -566,6 +569,8 @@ ColorSpace ColorSpaceFor(EffectKind stage) {
         case EffectKind::LutGrading:
         case EffectKind::Dither:
         case EffectKind::Gamma:
+        // DLSS-NR is trained on tone-mapped, gamma-encoded SDR - see dlss5.h.
+        case EffectKind::Dlss5:
             return ColorSpace::Display;
         default:
             return ColorSpace::Linear;
@@ -1046,6 +1051,7 @@ void ApplySelectedEffect(void* hdc) {
     bool sceneCut = DetectSceneCut(nativeWidth, nativeHeight, worldThisFrame);
     if (sceneCut) {
         ResetTaaHistory();
+        ResetDlss5History();
     }
 
     // The world-only frame and the pristine capture, for the HUD mask after scene stages. The
@@ -1405,6 +1411,49 @@ void ApplySelectedEffect(void* hdc) {
             case EffectKind::Gamma:
                 wrote = ApplyGamma(src, dst, dstW, dstH, config.gamma, config.brightness);
                 break;
+            case EffectKind::Dlss5: {
+                // The same inputs taa's real path needs, minus the HUD pair (the generic
+                // restore below handles HUD pixels for this stage). Anything missing - or the
+                // host not up yet - leaves wrote false and the frame untouched; see dlss5.h.
+                ProjectionParams nrCur;
+                ProjectionParams nrPrev;
+                CameraMatrix nrCamCur;
+                CameraMatrix nrCamPrev;
+                if (depthCaptured && GetCapturedProjection(nrCur) &&
+                    GetPreviousProjection(nrPrev) && GetCapturedCamera(nrCamCur) &&
+                    GetPreviousCamera(nrCamPrev)) {
+                    // As in the taa case: the previous frustum loses ITS jitter, the current
+                    // one keeps its own (the depth was rendered with it) and the offset is
+                    // handed over separately.
+                    float prevDx = 0.0f, prevDy = 0.0f;
+                    if (GetPreviousTaaJitterApplied(prevDx, prevDy)) {
+                        nrPrev.left -= prevDx;
+                        nrPrev.right -= prevDx;
+                        nrPrev.bottom -= prevDy;
+                        nrPrev.top -= prevDy;
+                    }
+                    float curDx = 0.0f, curDy = 0.0f;
+                    GetTaaJitterApplied(curDx, curDy);
+                    float jitterUvX = curDx / (nrCur.right - nrCur.left);
+                    float jitterUvY = curDy / (nrCur.top - nrCur.bottom);
+                    float nrReprojection[16];
+                    MotionBlurReprojection(nrCamCur, nrCamPrev, nrReprojection);
+                    Dlss5Params nrParams;
+                    nrParams.intensity = config.dlss5Intensity;
+                    nrParams.toneStrength = config.dlss5ToneStrength;
+                    nrParams.structureStrength = config.dlss5StructureStrength;
+                    nrParams.model = config.dlss5Model;
+                    nrParams.autoMask = config.dlss5AutoMask;
+                    nrParams.skinStrength = config.dlss5SkinStrength;
+                    nrParams.hostPath = config.dlss5HostPath;
+                    nrParams.timeoutMs = config.dlss5TimeoutMs;
+                    wrote = ApplyDlss5(src, dst, g_pipeline.depthTex, dstW, dstH, nrCur, nrPrev,
+                                       nrReprojection, jitterUvX, jitterUvY,
+                                       jitterUvX * (float)dstW, jitterUvY * (float)dstH,
+                                       nrParams);
+                }
+                break;
+            }
             case EffectKind::Smaa:
                 wrote = ApplySmaa(src, dst, dstW, dstH);
                 break;
