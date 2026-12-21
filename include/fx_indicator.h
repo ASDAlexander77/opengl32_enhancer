@@ -26,5 +26,7 @@
 // `dlss5Active` adds a second "DLSS5" plate to the left of FX - post_effects.cpp passes true
 // only on frames the dlss5 stage actually produced (host up and answered in time), so the
 // plate going away mid-game means frames are passing through unprocessed. It is skipped,
-// FX still drawn, when the texture is too narrow to fit it whole.
-void DrawFxIndicator(unsigned int texture, int width, int height, bool dlss5Active = false);
+// FX still drawn, when the texture is too narrow to fit it whole. `dlaaActive` does the same
+// with a "DLAA" plate for the dlaa stage, left of DLSS5 when both are up.
+void DrawFxIndicator(unsigned int texture, int width, int height, bool dlss5Active = false,
+                     bool dlaaActive = false);

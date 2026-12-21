@@ -95,6 +95,9 @@ Dlss5Params Params(int model) {
     p.toneStrength = 0.5f;
     p.structureStrength = 0.5f;
     p.model = model;
+    // DLSS5_REAL_FEATURE=1 runs the real host's DLAA instead of DLSS-NR.
+    const char* feature = getenv("DLSS5_REAL_FEATURE");
+    p.feature = g_realHost && feature ? atoi(feature) : 0;
     p.autoMask = false;
     p.skinStrength = 0.0f;
     p.hostPath = g_realHost ? g_realHost : "dlss5_fake_host.exe";  // relative: next to this exe

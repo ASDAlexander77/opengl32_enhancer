@@ -47,6 +47,7 @@
 #include "ssao.h"
 #include "motion_blur.h"
 #include "dlss5.h"
+#include "dlss5_ipc.h"
 #include "world_capture.h"
 #include "modelview_capture.h"
 #include "projection_capture.h"
@@ -436,6 +437,7 @@ bool IsSceneSpaceStage(EffectKind stage) {
         case EffectKind::DepthVignette:
         case EffectKind::MotionBlur:
         case EffectKind::Dlss5:
+        case EffectKind::Dlaa:
             return true;
         default:
             return false;
@@ -556,6 +558,7 @@ bool StageNeedsDepth(EffectKind stage) {
         case EffectKind::Ssr:
         case EffectKind::MotionBlur:
         case EffectKind::Dlss5:
+        case EffectKind::Dlaa:
         case EffectKind::Taa:
             return true;
         default:
@@ -569,8 +572,10 @@ ColorSpace ColorSpaceFor(EffectKind stage) {
         case EffectKind::LutGrading:
         case EffectKind::Dither:
         case EffectKind::Gamma:
-        // DLSS-NR is trained on tone-mapped, gamma-encoded SDR - see dlss5.h.
+        // DLSS-NR is trained on tone-mapped, gamma-encoded SDR - see dlss5.h. DLAA is created
+        // without IsHDR, i.e. for the same display-referred LDR input.
         case EffectKind::Dlss5:
+        case EffectKind::Dlaa:
             return ColorSpace::Display;
         default:
             return ColorSpace::Linear;
@@ -1135,6 +1140,7 @@ void ApplySelectedEffect(void* hdc) {
     int fusedIntoPrevious = -1;
     // Whether the dlss5 stage really produced this frame - drives the badge's DLSS5 plate.
     bool dlss5Ran = false;
+    bool dlaaRan = false;
     for (int i = 0; i < config.stageCount; ++i) {
         EffectKind stage = config.stages[i];
         if (i == fusedIntoPrevious) {
@@ -1413,7 +1419,11 @@ void ApplySelectedEffect(void* hdc) {
             case EffectKind::Gamma:
                 wrote = ApplyGamma(src, dst, dstW, dstH, config.gamma, config.brightness);
                 break;
-            case EffectKind::Dlss5: {
+            case EffectKind::Dlss5:
+            case EffectKind::Dlaa: {
+                // dlaa is the same transport and inputs, run through DLSS Super Resolution at
+                // DLAA quality instead of DLSS-NR; it resolves taa's jitter (armed below).
+                const bool dlaa = stage == EffectKind::Dlaa;
                 // The same inputs taa's real path needs, minus the HUD pair (the generic
                 // restore below handles HUD pixels for this stage). Anything missing - or the
                 // host not up yet - leaves wrote false and the frame untouched; see dlss5.h.
@@ -1449,11 +1459,15 @@ void ApplySelectedEffect(void* hdc) {
                     nrParams.skinStrength = config.dlss5SkinStrength;
                     nrParams.hostPath = config.dlss5HostPath;
                     nrParams.timeoutMs = config.dlss5TimeoutMs;
+                    nrParams.feature = dlaa ? kDlss5FeatureDlaa : kDlss5FeatureNeuralRendering;
                     wrote = ApplyDlss5(src, dst, g_pipeline.depthTex, dstW, dstH, nrCur, nrPrev,
                                        nrReprojection, jitterUvX, jitterUvY,
                                        jitterUvX * (float)dstW, jitterUvY * (float)dstH,
                                        nrParams);
-                    dlss5Ran = wrote;
+                    (dlaa ? dlaaRan : dlss5Ran) = wrote;
+                }
+                if (dlaa) {
+                    NotifyDlaaRan(wrote);
                 }
                 break;
             }
@@ -1656,7 +1670,7 @@ void ApplySelectedEffect(void* hdc) {
     // windowWidth/windowHeight configured) - the badge is specifically about the effect=
     // pipeline having run, not about this proxy having touched the frame at all.
     if (config.fxIndicator && config.stageCount > 0) {
-        DrawFxIndicator(pair[cur], curWidth, curHeight, dlss5Ran);
+        DrawFxIndicator(pair[cur], curWidth, curHeight, dlss5Ran, dlaaRan);
     }
 
     // Present: blit whichever texture ended up final back onto the real back buffer, at

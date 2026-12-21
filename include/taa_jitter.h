@@ -84,3 +84,9 @@ bool GetPreviousTaaJitterApplied(float& dx, float& dy);
 // the world capture - not jitter - so the first world frame runs the real path un-jittered and
 // arms the second.
 void NotifyTaaRealPathRan(bool ran);
+
+// The dlaa stage's counterpart, from the same switch: DLAA (DLSS Super Resolution at native
+// resolution, dlss5.h) resolves the jitter itself, so a frame it produced arms the next frame's
+// jitter just as taa's real path does - when taaJitter is on and dlaa is listed. taa need not
+// be listed with it, and should not be: both would resolve the same jitter.
+void NotifyDlaaRan(bool ran);

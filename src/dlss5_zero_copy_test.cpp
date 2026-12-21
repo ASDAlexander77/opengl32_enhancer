@@ -198,6 +198,19 @@ int Run() {
            probe[1], probe[2]);
     Check(fabsf(probe[0] - RowDepth(H - 3)) < 1e-4f, "depth arrives top-down");
     Check(fabsf(probe[1]) < 0.01f && fabsf(probe[2]) < 0.01f, "still camera: zero motion");
+    Check(probe[3] == 0.0f, "a dlss5 frame asks the host for DLSS-NR");
+
+    // The dlaa stage's frames ask for the DLAA feature, through the same shared set.
+    {
+        Dlss5Params dlaa = Params();
+        dlaa.feature = 1;
+        bool ok = ApplyDlss5(src, dst, depth, W, H, proj, proj, stillReproj, 0, 0, 0, 0, dlaa);
+        Dlss5HostProbe(probe);
+        Check(ok && probe[3] == 1.0f, "a dlaa frame asks the host for DLAA");
+        ok = ApplyDlss5(src, dst, depth, W, H, proj, proj, stillReproj, 0, 0, 0, 0, Params());
+        Dlss5HostProbe(probe);
+        Check(ok && probe[3] == 0.0f, "and the next dlss5 frame for DLSS-NR again");
+    }
 
     // Previous camera 10 units along +X and +Y at ~100 units: GL motion (+10.67, +10.67) px; the
     // network's frame is y-down, so it must read (+10.67, -10.67).

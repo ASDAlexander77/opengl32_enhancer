@@ -231,6 +231,42 @@ int main() {
         delete[] out;
     }
 
+    // --- 8b: the DLAA plate - alone it sits where DLSS5 would; with DLSS5 up, left of it. ---
+    {
+        const int width = 256;
+        const int height = 64;
+        unsigned char* out = new unsigned char[(size_t)width * height * 4];
+        auto px = [&](int x, int y) { return out + ((size_t)y * width + x) * 4; };
+        auto white = [&](int x, int y) { unsigned char* p = px(x, y); return p[0] > 200 && p[1] > 200 && p[2] > 200; };
+        auto plate = [&](int x, int y) { unsigned char* p = px(x, y); return p[0] < 40 && p[1] < 70 && p[2] < 100; };
+        auto untouched = [&](int x, int y) {
+            unsigned char* p = px(x, y);
+            return abs((int)p[0] - 60) <= 1 && abs((int)p[1] - 120) <= 1 && abs((int)p[2] - 180) <= 1;
+        };
+        unsigned int tex = MakeTexture(gl, width, height);
+
+        // DLAA alone: plate 119..199. 'D' top-left at 125; first 'A' cell at 161, its top row
+        // 01110 - column 0 plate, column 1 glyph.
+        FillFlat(gl, tex, width, height, 60, 120, 180);
+        DrawFxIndicator(tex, width, height, false, true);
+        Check(gl.glGetError() == GL_NO_ERROR, "dlaa on: no GL error");
+        ReadBack(gl, tex, width, height, out);
+        Check(white(125, 48), "dlaa on: 'D' top-left bit drawn white");
+        Check(plate(161, 48) && white(164, 48), "dlaa on: 'A' top row is 01110");
+        Check(untouched(110, 48), "dlaa on: left of the DLAA plate untouched");
+        Check(white(209, 48), "dlaa on: FX still drawn");
+
+        // Both: DLSS5 at 101..199 as before, DLAA at 16..96.
+        FillFlat(gl, tex, width, height, 60, 120, 180);
+        DrawFxIndicator(tex, width, height, true, true);
+        ReadBack(gl, tex, width, height, out);
+        Check(white(107, 48), "both on: DLSS5 'D' where it was");
+        Check(white(22, 48) && plate(58, 48) && white(61, 48), "both on: DLAA left of DLSS5");
+        Check(untouched(10, 48), "both on: left of the DLAA plate untouched");
+        gl.glDeleteTextures(1, &tex);
+        delete[] out;
+    }
+
     // --- 9: too narrow for both plates - FX alone, DLSS5 skipped rather than clipped. ---
     {
         const int width = 128;

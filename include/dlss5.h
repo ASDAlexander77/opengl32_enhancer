@@ -44,6 +44,7 @@ struct Dlss5Params {
     int timeoutMs;
     const char* hostArgs = nullptr;  // extra host command line (tests: --fake-network)
     bool allowZeroCopy = true;       // false forces the CPU path (tests)
+    int feature = 0;                 // Dlss5Feature (dlss5_ipc.h): 0 DLSS-NR, 1 DLAA
 };
 
 // Which path the last ApplyDlss5 that produced a frame took (tests and logging).

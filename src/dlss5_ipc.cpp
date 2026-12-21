@@ -169,6 +169,7 @@ uint32_t Dlss5Client::Send(const Dlss5Control& params, int32_t op, uint32_t widt
     control_->useAutoMask = params.useAutoMask;
     control_->skinStructureStrength = params.skinStructureStrength;
     control_->op = op;
+    control_->feature = params.feature;
     control_->lastResult = 0;
     uint32_t seq = control_->requestSeq + 1;
     MemoryBarrier();

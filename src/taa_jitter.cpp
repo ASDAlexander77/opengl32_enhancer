@@ -35,6 +35,7 @@ const unsigned int kJitterPeriod = 8;
 unsigned int g_frameIndex = 0;
 bool g_armed = false;
 bool g_realPathRan = false;
+bool g_dlaaRan = false;
 
 float g_appliedDx = 0.0f;
 float g_appliedDy = 0.0f;
@@ -77,6 +78,10 @@ void NotifyTaaRealPathRan(bool ran) {
     g_realPathRan = ran;
 }
 
+void NotifyDlaaRan(bool ran) {
+    g_dlaaRan = ran;
+}
+
 void AdvanceTaaJitter() {
     g_prevDx = g_appliedDx;
     g_prevDy = g_appliedDy;
@@ -89,8 +94,11 @@ void AdvanceTaaJitter() {
     ++g_frameIndex;
 
     const AnaxConfig& config = GetAnaxConfig();
-    g_armed = g_realPathRan && config.taaJitter && HasEffectStage(config, EffectKind::Taa);
+    g_armed = config.taaJitter &&
+              ((g_realPathRan && HasEffectStage(config, EffectKind::Taa)) ||
+               (g_dlaaRan && HasEffectStage(config, EffectKind::Dlaa)));
     g_realPathRan = false;
+    g_dlaaRan = false;
 }
 
 void ApplyTaaJitterToFrustum(double& left, double& right, double& bottom, double& top,

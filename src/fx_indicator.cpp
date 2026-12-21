@@ -39,11 +39,13 @@ const int kGlyphD = 2;
 const int kGlyphL = 3;
 const int kGlyphS = 4;
 const int kGlyph5 = 5;
+const int kGlyphA = 6;
 
 // Second plate, "DLSS5", drawn to the left of "FX" with kPlateGap between them on frames the
 // dlss5 stage actually processed. Same glyph size and padding as FX, so its width follows the
 // shader's own formula: 12 + n*15 + (n-1)*3 for n glyphs.
 const int kDlssPlateWidth = 99;
+const int kDlaaPlateWidth = 81;  // 12 + 4 * 15 + 3 * 3
 const int kPlateGap = 4;
 
 const char* kShaderSource =
@@ -67,12 +69,14 @@ const char* kShaderSource =
     "    const int L[7] = int[](16, 16, 16, 16, 16, 16, 31);\n"
     "    const int S[7] = int[](15, 16, 16, 14, 1, 1, 30);\n"
     "    const int N5[7] = int[](31, 16, 30, 1, 1, 17, 14);\n"
+    "    const int A[7] = int[](14, 17, 17, 31, 17, 17, 17);\n"
     "    if (glyph == 0) return F[row];\n"
     "    if (glyph == 1) return X[row];\n"
     "    if (glyph == 2) return D[row];\n"
     "    if (glyph == 3) return L[row];\n"
     "    if (glyph == 4) return S[row];\n"
-    "    return N5[row];\n"
+    "    if (glyph == 5) return N5[row];\n"
+    "    return A[row];\n"
     "}\n"
     "void main() {\n"
     "    int count = int(params.z);\n"
@@ -199,7 +203,8 @@ void DrawPlate(const GlComputeApi& gl, unsigned int texture, int originX, int or
     gl.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
 }
 
-void DrawFxIndicator(unsigned int texture, int width, int height, bool dlss5Active) {
+void DrawFxIndicator(unsigned int texture, int width, int height, bool dlss5Active,
+                     bool dlaaActive) {
     const GlComputeApi& gl = GetGlComputeApi();
     if (!gl.loaded) {
         // No warning log here, unlike every other stage - this runs on every frame the
@@ -247,11 +252,17 @@ void DrawFxIndicator(unsigned int texture, int width, int height, bool dlss5Acti
     static const int kFx[] = {kGlyphF, kGlyphX};
     DrawPlate(gl, texture, fxOriginX, originY, kFx, 2, kPlateWidth);
 
-    // The DLSS5 plate only when it fits whole to the left of FX - never clipped.
-    if (dlss5Active && fxOriginX - kPlateGap - kDlssPlateWidth >= kMargin) {
+    // The DLSS5 and DLAA plates, right to left from FX, each only when it fits whole - never
+    // clipped.
+    int nextRight = fxOriginX - kPlateGap;
+    if (dlss5Active && nextRight - kDlssPlateWidth >= kMargin) {
         static const int kDlss5[] = {kGlyphD, kGlyphL, kGlyphS, kGlyphS, kGlyph5};
-        DrawPlate(gl, texture, fxOriginX - kPlateGap - kDlssPlateWidth, originY, kDlss5, 5,
-                  kDlssPlateWidth);
+        DrawPlate(gl, texture, nextRight - kDlssPlateWidth, originY, kDlss5, 5, kDlssPlateWidth);
+        nextRight -= kDlssPlateWidth + kPlateGap;
+    }
+    if (dlaaActive && nextRight - kDlaaPlateWidth >= kMargin) {
+        static const int kDlaa[] = {kGlyphD, kGlyphL, kGlyphA, kGlyphA};
+        DrawPlate(gl, texture, nextRight - kDlaaPlateWidth, originY, kDlaa, 4, kDlaaPlateWidth);
     }
 
     unsigned int err = gl.glGetError();

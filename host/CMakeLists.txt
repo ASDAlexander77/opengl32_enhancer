@@ -55,4 +55,7 @@ target_link_libraries(dlss5_host PRIVATE Vulkan::Vulkan
 # folder. Copied at build time, never committed.
 add_custom_command(TARGET dlss5_host POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${DLSS_NR_SDK_DIR}/lib/Windows_x86_64/rel/nvngx_dlssnr.dll" $<TARGET_FILE_DIR:dlss5_host>)
+        "${DLSS_NR_SDK_DIR}/lib/Windows_x86_64/rel/nvngx_dlssnr.dll" $<TARGET_FILE_DIR:dlss5_host>
+    # DLSS Super Resolution, for the dlaa stage.
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${DLSS_SDK_DIR}/lib/Windows_x86_64/rel/nvngx_dlss.dll" $<TARGET_FILE_DIR:dlss5_host>)

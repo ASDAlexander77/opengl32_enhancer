@@ -318,12 +318,51 @@ bool CheckArming() {
     return ok;
 }
 
+bool CheckDlaaArming() {
+    bool ok = true;
+    const double kLeft = -1.0, kRight = 1.0, kBottom = -0.75, kTop = 0.75;
+    const int kWidth = 1600, kHeight = 1200;
+    AnaxConfig& config = GetMutableAnaxConfig();
+    auto armedAfter = [&](bool taaRan, bool dlaaRan) {
+        NotifyTaaRealPathRan(taaRan);
+        NotifyDlaaRan(dlaaRan);
+        AdvanceTaaJitter();
+        double l = kLeft, r = kRight, b = kBottom, t = kTop;
+        ApplyTaaJitterToFrustum(l, r, b, t, kWidth, kHeight);
+        float dx = 0.0f, dy = 0.0f;
+        return GetTaaJitterApplied(dx, dy);
+    };
+
+    // dlaa alone in the chain: DLAA resolves the jitter itself, so a frame it produced arms the
+    // next one, with no taa stage listed at all.
+    config.stageCount = 0;
+    config.stages[config.stageCount++] = EffectKind::Dlaa;
+    config.taaJitter = true;
+    ok = Check(!armedAfter(false, false), "dlaa listed but not run: disarmed") && ok;
+    ok = Check(armedAfter(false, true), "a frame dlaa produced arms the next frame's jitter") && ok;
+    ok = Check(!armedAfter(false, false), "dlaa stops producing (host gone): disarmed again") && ok;
+    // taa's signal does not count for a chain without taa.
+    ok = Check(!armedAfter(true, false), "taa's signal alone arms nothing without taa listed") && ok;
+
+    // taaJitter=0 keeps it off for dlaa too.
+    config.taaJitter = false;
+    ok = Check(!armedAfter(false, true), "taaJitter=0 keeps dlaa's jitter off") && ok;
+    config.taaJitter = true;
+
+    // dlaa's signal does not count for a chain without dlaa.
+    config.stageCount = 0;
+    config.stages[config.stageCount++] = EffectKind::Taa;
+    ok = Check(!armedAfter(false, true), "dlaa's signal alone arms nothing without dlaa listed") && ok;
+    return ok;
+}
+
 }  // namespace
 
 int main() {
     CheckHaltonSequence();
     CheckFrustumShift();
     CheckArming();
+    CheckDlaaArming();
 
     if (g_failures != 0) {
         printf("taa_jitter_test: %d FAILURE(S)\n", g_failures);

@@ -439,6 +439,7 @@ Dlss5Control RequestFor(float jitterPixelsX, float jitterPixelsY, const Dlss5Par
     request.toneStrength = params.toneStrength;
     request.structureStrength = params.structureStrength;
     request.model = params.model;
+    request.feature = params.feature;
     request.useAutoMask = params.autoMask ? 1 : 0;
     request.skinStructureStrength = params.skinStrength;
     return request;

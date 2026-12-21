@@ -5,6 +5,7 @@
 //   dlss5_host --serve <game pid>         what the proxy launches
 //              [--gl-uuid <32 hex>]       the GL context's GPU: offer zero-copy on that device
 //              [--fake-network]           tests: no NGX; "evaluate" is a known image copy
+//   dlss5_host --dlaa-jitter-check        offline: which jitter sign DLAA wants (see there)
 //   dlss5_host --dump <file> --out <ppm>  offline: run a frame dump through DLSS-NR and write
 //              [--frames N] [--model M]   the result, to check NGX works without a game at all
 //              [--intensity I]
@@ -21,6 +22,7 @@
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_defs_dlssnr.h>
 #include <nvsdk_ngx_helpers_dlssnr_vk.h>
+#include <nvsdk_ngx_helpers.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -101,6 +103,12 @@ private:
     void WaitPending();
     void FillEvalParams(NVSDK_NGX_VK_DLSSNR_Eval_Params& p, const Dlss5Control& req, bool reset,
                         NVSDK_NGX_Resource_VK* res);
+    // Creates the DLAA feature on first use (its own submit), for the current size.
+    bool EnsureDlaa();
+    // Records the request's feature into cmd_. False with `nr` set when it could not.
+    bool RecordEvaluate(const Dlss5Control& req, bool reset, NVSDK_NGX_Result& nr);
+    // Whether that feature can still run (created, never failed).
+    bool FeatureUsable(int32_t feature) const;
     void DestroySizedResources();
     void Destroy();
     uint32_t MemoryType(uint32_t bits, VkMemoryPropertyFlags flags);
@@ -123,8 +131,11 @@ private:
     VkPhysicalDeviceMemoryProperties memProps_ = {};
     bool ngxInitialized_ = false;
     NVSDK_NGX_Parameter* params_ = nullptr;
-    NVSDK_NGX_Handle* feature_ = nullptr;
+    NVSDK_NGX_Handle* feature_ = nullptr;   // DLSS-NR
     bool evaluateFailed_ = false;
+    NVSDK_NGX_Handle* dlaa_ = nullptr;      // DLSS SR at PerfQuality DLAA, made on first use
+    bool dlaaFailed_ = false;
+    bool dlaaAvailable_ = false;
 
     uint32_t width_ = 0, height_ = 0;
     Image color_, output_, depth_, motion_;
@@ -336,7 +347,11 @@ bool DlssNrHost::Init(std::string& error) {
         error = buf;
         return false;
     }
-    Log("dlss5 host: NGX up, DLSS-NR available\n");
+    int srAvailable = 0;
+    dlaaAvailable_ = !NVSDK_NGX_FAILED(params_->Get(NVSDK_NGX_Parameter_SuperSampling_Available,
+                                                    &srAvailable)) && srAvailable;
+    Log("dlss5 host: NGX up, DLSS-NR available, DLAA %s\n",
+        dlaaAvailable_ ? "available" : "NOT available (is nvngx_dlss.dll next to the host?)");
     return true;
 }
 
@@ -451,6 +466,11 @@ void DlssNrHost::DestroySizedResources() {
         NVSDK_NGX_VULKAN_ReleaseFeature(feature_);
         feature_ = nullptr;
     }
+    if (dlaa_) {
+        NVSDK_NGX_VULKAN_ReleaseFeature(dlaa_);
+        dlaa_ = nullptr;
+    }
+    dlaaFailed_ = false;
     DestroyImage(color_);
     DestroyImage(output_);
     DestroyImage(depth_);
@@ -604,7 +624,9 @@ bool DlssNrHost::Process(const Dlss5Control& req, unsigned char* color, const fl
         if (!CreateSizedResources(w, h)) return false;
         resized = true;
     }
-    if (evaluateFailed_) return false;
+    if (!FeatureUsable(req.feature) && !(req.feature == kDlss5FeatureDlaa && EnsureDlaa())) {
+        return false;
+    }
 
     // GL rows (bottom-up) to top-down, while copying into the staging buffer. Motion vectors
     // change sign in y with the axis: "previous minus current" measured downwards.
@@ -643,10 +665,8 @@ bool DlssNrHost::Process(const Dlss5Control& req, unsigned char* color, const fl
     Barrier(cmd_, output_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0,
             VK_ACCESS_SHADER_WRITE_BIT);
 
-    NVSDK_NGX_Resource_VK res[4];
-    NVSDK_NGX_VK_DLSSNR_Eval_Params p = {};
-    FillEvalParams(p, req, req.reset || resized, res);
-    NVSDK_NGX_Result nr = NGX_VULKAN_EVALUATE_DLSSNR_EXT(cmd_, feature_, params_, &p);
+    NVSDK_NGX_Result nr = NVSDK_NGX_Result_Fail;
+    RecordEvaluate(req, req.reset || resized, nr);
 
     Barrier(cmd_, output_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -663,9 +683,9 @@ bool DlssNrHost::Process(const Dlss5Control& req, unsigned char* color, const fl
     bool submitted = SubmitAndWait();
     QueryPerformanceCounter(&tB);
     if (NVSDK_NGX_FAILED(nr) || !submitted) {
-        Log("dlss5 host: DLSS-NR evaluate failed (0x%08x, submit %d) - giving up on it\n",
-            (unsigned)nr, submitted ? 1 : 0);
-        evaluateFailed_ = true;
+        Log("dlss5 host: %s evaluate failed (0x%08x, submit %d) - giving up on it\n",
+            req.feature == kDlss5FeatureDlaa ? "DLAA" : "DLSS-NR", (unsigned)nr, submitted ? 1 : 0);
+        (req.feature == kDlss5FeatureDlaa ? dlaaFailed_ : evaluateFailed_) = true;
         return false;
     }
 
@@ -720,6 +740,74 @@ void DlssNrHost::FillEvalParams(NVSDK_NGX_VK_DLSSNR_Eval_Params& p, const Dlss5C
     // The request carries GL's y-up jitter; the network's frame is top-down.
     NVSDK_NGX_Parameter_SetF(params_, NVSDK_NGX_Parameter_Jitter_Offset_X, req.jitterX);
     NVSDK_NGX_Parameter_SetF(params_, NVSDK_NGX_Parameter_Jitter_Offset_Y, -req.jitterY);
+}
+
+bool DlssNrHost::FeatureUsable(int32_t feature) const {
+    if (feature == kDlss5FeatureDlaa) return dlaa_ && !dlaaFailed_;
+    return feature_ && !evaluateFailed_;
+}
+
+bool DlssNrHost::EnsureDlaa() {
+    if (dlaa_ || dlaaFailed_ || !width_) return dlaa_ != nullptr;
+    if (!dlaaAvailable_) {
+        dlaaFailed_ = true;
+        Log("dlss5 host: DLAA requested but DLSS Super Resolution is not available\n");
+        return false;
+    }
+    // Native resolution in and out. LDR, gamma-encoded color (no IsHDR), GL depth (not
+    // inverted), motion vectors at render size without jitter in them.
+    NVSDK_NGX_DLSS_Create_Params create = {};
+    create.Feature.InWidth = width_;
+    create.Feature.InHeight = height_;
+    create.Feature.InTargetWidth = width_;
+    create.Feature.InTargetHeight = height_;
+    create.Feature.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_DLAA;
+    create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    if (!BeginCommands()) return false;
+    NVSDK_NGX_Result nr =
+        NGX_VULKAN_CREATE_DLSS_EXT1(device_, cmd_, 1, 1, &dlaa_, params_, &create);
+    if (!SubmitAndWait() || NVSDK_NGX_FAILED(nr)) {
+        Log("dlss5 host: cannot create the DLAA feature for %ux%u (0x%08x)\n", width_, height_,
+            (unsigned)nr);
+        dlaa_ = nullptr;
+        dlaaFailed_ = true;
+        return false;
+    }
+    Log("dlss5 host: DLAA feature created for %ux%u\n", width_, height_);
+    return true;
+}
+
+bool DlssNrHost::RecordEvaluate(const Dlss5Control& req, bool reset, NVSDK_NGX_Result& nr) {
+    NVSDK_NGX_Resource_VK res[4];
+    if (req.feature != kDlss5FeatureDlaa) {
+        NVSDK_NGX_VK_DLSSNR_Eval_Params p = {};
+        FillEvalParams(p, req, reset, res);
+        nr = NGX_VULKAN_EVALUATE_DLSSNR_EXT(cmd_, feature_, params_, &p);
+        return !NVSDK_NGX_FAILED(nr);
+    }
+    res[0] = Resource(color_, false);
+    res[1] = Resource(output_, true);
+    res[2] = Resource(depth_, false);
+    res[3] = Resource(motion_, false);
+    NVSDK_NGX_VK_DLSS_Eval_Params p = {};
+    p.Feature.pInColor = &res[0];
+    p.Feature.pInOutput = &res[1];
+    p.pInDepth = &res[2];
+    p.pInMotionVectors = &res[3];
+    // The request's jitter is the sample point's offset from the pixel centre in GL pixels (y
+    // up). DLSS wants the opposite of that offset in its top-down frame: (-x, -(-y)). Measured
+    // with --dlaa-jitter-check on an RTX 5080 (error vs a supersampled truth, /255): this 14.4,
+    // x flipped 16.8, y flipped 20.0, both flipped 21.8, no jitter and no DLAA 25.8.
+    p.InJitterOffsetX = -req.jitterX;
+    p.InJitterOffsetY = req.jitterY;
+    p.InRenderSubrectDimensions = {width_, height_};
+    p.InReset = reset ? 1 : 0;
+    p.InMVScaleX = 1.0f;  // already in pixels
+    p.InMVScaleY = 1.0f;
+    p.InPreExposure = 1.0f;
+    p.InExposureScale = 1.0f;
+    nr = NGX_VULKAN_EVALUATE_DLSS_EXT(cmd_, dlaa_, params_, &p);
+    return !NVSDK_NGX_FAILED(nr);
 }
 
 bool DlssNrHost::ExportToGame(HANDLE local, uint64_t& out) {
@@ -816,6 +904,9 @@ int32_t DlssNrHost::GpuFrame(Dlss5Control* control) {
         return 0;  // no shared set this request could be about
     }
     const Dlss5Control req = *control;
+    if (!fakeNetwork_ && req.feature == kDlss5FeatureDlaa) {
+        EnsureDlaa();  // its own submit, before this frame's command buffer; failure = no evaluate
+    }
     if (!BeginCommands()) return 0;
     const VkImageLayout ro = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     const VkImageLayout gen = VK_IMAGE_LAYOUT_GENERAL;
@@ -864,12 +955,8 @@ int32_t DlssNrHost::GpuFrame(Dlss5Control* control) {
                     VK_ACCESS_SHADER_READ_BIT);
         }
         evaluated = true;
-    } else if (feature_ && !evaluateFailed_) {
-        NVSDK_NGX_Resource_VK res[4];
-        NVSDK_NGX_VK_DLSSNR_Eval_Params p = {};
-        FillEvalParams(p, req, req.reset || sharedFresh_, res);
-        nr = NGX_VULKAN_EVALUATE_DLSSNR_EXT(cmd_, feature_, params_, &p);
-        evaluated = !NVSDK_NGX_FAILED(nr);
+    } else if (FeatureUsable(req.feature)) {
+        evaluated = RecordEvaluate(req, req.reset || sharedFresh_, nr);
     }
     // Hand everything back read-only, whether or not anything ran - the layouts GL's wait names.
     Barrier(cmd_, output_.image, gen, ro, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -894,9 +981,10 @@ int32_t DlssNrHost::GpuFrame(Dlss5Control* control) {
     }
     framePending_ = true;
     sharedFresh_ = false;
-    if (!evaluated && !evaluateFailed_ && !fakeNetwork_) {
-        Log("dlss5 host: DLSS-NR evaluate failed (0x%08x) - giving up on it\n", (unsigned)nr);
-        evaluateFailed_ = true;
+    if (!evaluated && !fakeNetwork_ && FeatureUsable(req.feature)) {
+        Log("dlss5 host: %s evaluate failed (0x%08x) - giving up on it\n",
+            req.feature == kDlss5FeatureDlaa ? "DLAA" : "DLSS-NR", (unsigned)nr);
+        (req.feature == kDlss5FeatureDlaa ? dlaaFailed_ : evaluateFailed_) = true;
     }
     if (fakeSlow) {
         VkDevice device = device_;
@@ -911,6 +999,7 @@ int32_t DlssNrHost::GpuFrame(Dlss5Control* control) {
         control->probe[0] = pr[0];
         control->probe[1] = pr[1];
         control->probe[2] = pr[2];
+        control->probe[3] = (float)req.feature;
     }
     return evaluated ? 2 : 1;  // `done` is signalled either way from here
 }
@@ -935,6 +1024,103 @@ bool WritePpm(const char* path, const unsigned char* rgba, int w, int h) {
     }
     fclose(f);
     return true;
+}
+
+// --dlaa-jitter-check: which sign of the request's jitter DLAA wants, measured rather than read
+// off documentation. An analytic hard-edged scene (a rotated checker) is "rendered" the way the
+// game is under taa's jitter - each pixel sampled at its centre plus this frame's offset, in GL
+// pixels with y up, exactly what the proxy reports as jitterPixels - and 32 frames go through
+// the real DLAA via Process(), the same conversions the proxy's frames get. The result is
+// compared with a 16x16-supersampled ground truth for each of the four sign combinations. The
+// right one resolves the jitter into antialiasing; a wrong one smears.
+float Halton(int index, int base) {
+    float f = 1.0f, r = 0.0f;
+    while (index > 0) {
+        f /= (float)base;
+        r += f * (float)(index % base);
+        index /= base;
+    }
+    return r;
+}
+
+float CheckerScene(float x, float y) {
+    const float c = cosf(0.23f), s = sinf(0.23f);
+    float u = (x * c + y * s) / 3.7f;
+    float v = (-x * s + y * c) / 3.7f;
+    return (((int)floorf(u) + (int)floorf(v)) & 1) ? 0.9f : 0.1f;
+}
+
+int RunDlaaJitterCheck(int32_t feature) {
+    const int w = 256, h = 256, frames = 32;
+    DlssNrHost host;
+    std::string error;
+    if (!host.Init(error)) {
+        Log("dlss5 host: %s\n", error.c_str());
+        return 1;
+    }
+    std::vector<float> truth((size_t)w * h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float sum = 0.0f;
+            for (int sy = 0; sy < 16; ++sy) {
+                for (int sx = 0; sx < 16; ++sx) {
+                    sum += CheckerScene(x + (sx + 0.5f) / 16.0f, y + (sy + 0.5f) / 16.0f);
+                }
+            }
+            truth[(size_t)y * w + x] = sum / 256.0f;
+        }
+    }
+    auto meanError = [&](const std::vector<unsigned char>& rgba) {
+        double sum = 0.0;
+        int n = 0;
+        for (int y = 16; y < h - 16; ++y) {
+            for (int x = 16; x < w - 16; ++x) {
+                sum += fabs(rgba[((size_t)y * w + x) * 4] / 255.0 - truth[(size_t)y * w + x]);
+                ++n;
+            }
+        }
+        return 255.0 * sum / n;
+    };
+    std::vector<unsigned char> color((size_t)w * h * 4);
+    std::vector<float> depth((size_t)w * h, 0.5f);
+    std::vector<float> motion((size_t)w * h * 2, 0.0f);
+    auto render = [&](float jx, float jy) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                unsigned char v = (unsigned char)(255.0f * CheckerScene(x + 0.5f + jx, y + 0.5f + jy) + 0.5f);
+                unsigned char* p = &color[((size_t)y * w + x) * 4];
+                p[0] = p[1] = p[2] = v;
+                p[3] = 255;
+            }
+        }
+    };
+    render(0.0f, 0.0f);
+    Log("no jitter, no DLAA (aliased): mean |error| %.2f / 255\n", meanError(color));
+    const int signs[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    for (const auto& sign : signs) {
+        Dlss5Control req = {};
+        req.width = w;
+        req.height = h;
+        req.feature = feature;
+        req.intensity = 1.0f;
+        req.toneStrength = 0.5f;
+        req.structureStrength = 0.5f;
+        double last = 0.0;
+        bool ok = true;
+        for (int f = 0; f < frames && ok; ++f) {
+            float jx = Halton(f % 8 + 1, 2) - 0.5f;
+            float jy = Halton(f % 8 + 1, 3) - 0.5f;
+            render(jx, jy);
+            req.jitterX = sign[0] * jx;
+            req.jitterY = sign[1] * jy;
+            req.reset = f == 0 ? 1 : 0;
+            ok = host.Process(req, color.data(), depth.data(), motion.data());
+            if (f >= frames - 8) last += meanError(color) / 8.0;
+        }
+        Log("jitter sign x%+d y%+d: %s, mean |error| over the last 8 frames %.2f / 255\n",
+            sign[0], sign[1], ok ? "ok" : "FAILED", last);
+    }
+    return 0;
 }
 
 int RunOffline(const char* dumpPath, const char* outPath, int frames, int model,
@@ -1013,6 +1199,8 @@ int main(int argc, char** argv) {
     long servePid = 0;
     const char* glUuid = nullptr;
     bool fakeNetwork = false;
+    bool dlaaJitterCheck = false;
+    int32_t jitterCheckFeature = kDlss5FeatureDlaa;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--serve") && i + 1 < argc) servePid = strtol(argv[++i], nullptr, 10);
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
@@ -1022,10 +1210,15 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--intensity") && i + 1 < argc) intensity = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--gl-uuid") && i + 1 < argc) glUuid = argv[++i];
         else if (!strcmp(argv[i], "--fake-network")) fakeNetwork = true;
+        else if (!strcmp(argv[i], "--dlaa-jitter-check")) dlaaJitterCheck = true;
+        else if (!strcmp(argv[i], "--jitter-check-nr")) jitterCheckFeature = kDlss5FeatureNeuralRendering;
     }
 
     if (dump) {
         return RunOffline(dump, out, frames, model, intensity);
+    }
+    if (dlaaJitterCheck) {
+        return RunDlaaJitterCheck(jitterCheckFeature);
     }
     if (servePid <= 0) {
         fprintf(stderr, "usage: dlss5_host --serve <pid> | --dump <file> [--out <ppm>] "

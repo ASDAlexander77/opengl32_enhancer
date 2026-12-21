@@ -46,7 +46,7 @@
 #include <stdint.h>
 
 const uint32_t kDlss5Magic = 0x35534C44u; // "DLS5"
-const uint32_t kDlss5Version = 2;
+const uint32_t kDlss5Version = 3;
 
 enum Dlss5HostState : int32_t {
     kDlss5HostStarting = 0,  // launched, not yet through NGX init
@@ -58,6 +58,14 @@ enum Dlss5Op : int32_t {
     kDlss5OpCpuFrame = 0,  // planes in the data mapping, result written back into color
     kDlss5OpGpuSetup = 1,  // (re)create the shared images for width x height; publishes shared*
     kDlss5OpGpuFrame = 2,  // the shared images hold this frame; answered once submitted
+};
+
+// Which NGX feature a frame request runs. Both take the same four images; DLAA is DLSS Super
+// Resolution at PerfQuality DLAA (render size = output size), so it resolves jittered frames into
+// an antialiased one and needs taa's projection jitter armed.
+enum Dlss5Feature : int32_t {
+    kDlss5FeatureNeuralRendering = 0,  // DLSS-NR ("DLSS 5")
+    kDlss5FeatureDlaa = 1,             // DLSS SR in DLAA mode
 };
 
 // Shared image slots, in this order everywhere (handles, sizes, GL textures).
@@ -109,14 +117,15 @@ struct Dlss5Control {
     uint32_t sharedGeneration;
     uint32_t sharedWidth;
     uint32_t sharedHeight;
-    uint32_t sharedPad;
+    int32_t feature;              // proxy, per frame request: Dlss5Feature
     uint64_t memoryHandle[kDlss5SharedImageCount];
     uint64_t memorySize[kDlss5SharedImageCount];
     uint64_t readySemaphore;      // GL signals, Vulkan waits
     uint64_t doneSemaphore;       // Vulkan signals, GL waits
 
     // Test hook: a host run with --fake-network reports what it read from the shared depth and
-    // motion images at top-down pixel (1, 2): depth, motion.x, motion.y.
+    // motion images at top-down pixel (1, 2): depth, motion.x, motion.y, and the request's
+    // feature.
     float probe[4];
 
     char hostMessage[256];        // a human-readable reason, NUL-terminated, from the host

@@ -34,6 +34,7 @@ enum class EffectKind {
     MotionBlur,
     Gamma,
     Dlss5,
+    Dlaa,
 };
 
 // Plenty of headroom for the real stages, even if a config lists some of them twice.

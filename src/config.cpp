@@ -124,6 +124,7 @@ const StageName kStageNames[] = {
     {EffectKind::MotionBlur,          "motionblur"},
     {EffectKind::Gamma,               "gamma"},
     {EffectKind::Dlss5,               "dlss5"},
+    {EffectKind::Dlaa,                "dlaa"},
 };
 const int kStageNameCount = (int)(sizeof(kStageNames) / sizeof(kStageNames[0]));
 
@@ -359,6 +360,8 @@ bool StageNeedsWorldCapture(EffectKind stage) {
         case EffectKind::DepthVignette:
         // dlss5 runs over the whole frame, HUD included; the HUD restore puts those pixels back.
         case EffectKind::Dlss5:
+        // So does dlaa, whose temporal history would otherwise smear HUD edges.
+        case EffectKind::Dlaa:
             return true;
         default:
             return false;
@@ -689,7 +692,8 @@ AnaxConfig ParseConfigFile(const char* path) {
            EffectNameFor(config.textureEffect), config.srgbCorrect ? "true" : "false");
     bool dlss5Listed = false;
     for (int i = 0; i < config.stageCount; ++i) {
-        dlss5Listed = dlss5Listed || config.stages[i] == EffectKind::Dlss5;
+        dlss5Listed = dlss5Listed || config.stages[i] == EffectKind::Dlss5 ||
+                      config.stages[i] == EffectKind::Dlaa;
     }
     if (dlss5Listed) printf("[opengl32_enh_cpp] config: dlss5Intensity=%.3f, dlss5ToneStrength=%.3f, "
            "dlss5StructureStrength=%.3f, dlss5Model=%d, dlss5AutoMask=%s, dlss5SkinStrength=%.3f, "
