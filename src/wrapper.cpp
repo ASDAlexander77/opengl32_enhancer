@@ -22,6 +22,7 @@
 #include "window_override.h"
 #include "render_target.h"
 #include "perf_stats.h"
+#include "vr_mode.h"
 
 // Same-size stand-ins for the Windows/GL typedefs this file needs, defined by hand so we
 // never #include <windows.h> (it drags in <wingdi.h>, which declares these wgl*/gl*
@@ -6006,6 +6007,7 @@ extern "C" __declspec(dllexport) BOOL __stdcall wglSwapBuffers(void* p0) {
     }
     FinalizeCameraForFrame();
     ApplySelectedEffect(p0);
+    VrPresentFrame(p0);
     AdvanceCameraHistory();
     AdvanceProjectionHistory();
     AdvanceTaaJitter();

@@ -219,6 +219,7 @@ def emit_cpp(funcs):
     lines.append('#include "window_override.h"')
     lines.append('#include "render_target.h"')
     lines.append('#include "perf_stats.h"')
+    lines.append('#include "vr_mode.h"')
     lines.append("")
     lines.append(TYPEDEFS)
     lines.append("static void* g_real = nullptr;")
@@ -279,6 +280,9 @@ def emit_cpp(funcs):
             # during the chain sees a stable current/previous pair.
             lines.append("    FinalizeCameraForFrame();")
             lines.append(f"    ApplySelectedEffect({params_call});")
+            # See vr_mode.h: mirrors the finished frame (effects applied) into SteamVR and
+            # feeds head/controller input back to the game. A no-op unless vr=1.
+            lines.append(f"    VrPresentFrame({params_call});")
             lines.append("    AdvanceCameraHistory();")
             # See projection_capture.h and taa_jitter.h: the projection and jitter histories
             # rotate on the same tick as the camera's, and for the same reason - a stage reads

@@ -14,15 +14,15 @@
       "binaryDir": "${sourceDir}/build-x86",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_C_COMPILER": "C:/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x86/cl.exe",
-        "CMAKE_CXX_COMPILER": "C:/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x86/cl.exe",
-        "CMAKE_LINKER": "C:/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x86/link.exe",
+        "CMAKE_C_COMPILER": "C:/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x86/cl.exe",
+        "CMAKE_CXX_COMPILER": "C:/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x86/cl.exe",
+        "CMAKE_LINKER": "C:/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x86/link.exe",
         "CMAKE_MT": "C:/Program Files (x86)/Windows Kits/10/bin/10.0.28000.0/x86/mt.exe"
       },
       "environment": {
-        "INCLUDE": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.51.36231\\include;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.28000.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.28000.0\\um;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.28000.0\\shared",
-        "LIB": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.51.36231\\lib\\x86;C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.28000.0\\um\\x86;C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.28000.0\\ucrt\\x86",
-        "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.51.36231\\bin\\Hostx64\\x86;C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.28000.0\\x86;$penv{PATH}"
+        "INCLUDE": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.52.37025\\include;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.28000.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.28000.0\\um;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.28000.0\\shared",
+        "LIB": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.52.37025\\lib\\x86;C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.28000.0\\um\\x86;C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.28000.0\\ucrt\\x86",
+        "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.52.37025\\bin\\Hostx64\\x86;C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.28000.0\\x86;$penv{PATH}"
       }
     },
     {

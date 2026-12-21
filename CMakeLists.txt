@@ -44,7 +44,7 @@ endif()
 # Plain C++ proxy - see generators/gen_wrapper_cpp.py. Exports under the real function
 # names via the .def file (a __declspec(dllexport) alone would get __stdcall's "@N"
 # decoration on x86, which wouldn't match what a host app imports by name).
-add_library(${WRAPPER_NAME_CXX} SHARED src/wrapper.cpp src/pixel_invert.cpp src/config.cpp src/debug_log.cpp src/gl_loader.cpp src/post_effects.cpp src/bilinear_upscale.cpp src/nis_effect.cpp src/hdr_look.cpp src/bloom.cpp src/lut_grading.cpp src/vignette.cpp src/depth_vignette.cpp src/ssao.cpp src/dof.cpp src/fog.cpp src/light_shafts.cpp src/ssr.cpp src/projection_capture.cpp src/modelview_capture.cpp src/world_capture.cpp src/motion_blur.cpp src/frame_dump.cpp src/chromatic_aberration.cpp src/taa.cpp src/taa_jitter.cpp src/dither.cpp src/gamma.cpp src/texture_effect.cpp src/texture_filter.cpp src/texture_mipmap.cpp src/smaa.cpp src/fsr.cpp src/cas.cpp src/nr.cpp src/local_contrast.cpp src/fx_indicator.cpp src/window_override.cpp src/render_target.cpp src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp src/dll_init.cpp)
+add_library(${WRAPPER_NAME_CXX} SHARED src/wrapper.cpp src/pixel_invert.cpp src/config.cpp src/debug_log.cpp src/gl_loader.cpp src/post_effects.cpp src/bilinear_upscale.cpp src/nis_effect.cpp src/hdr_look.cpp src/bloom.cpp src/lut_grading.cpp src/vignette.cpp src/depth_vignette.cpp src/ssao.cpp src/dof.cpp src/fog.cpp src/light_shafts.cpp src/ssr.cpp src/projection_capture.cpp src/modelview_capture.cpp src/world_capture.cpp src/motion_blur.cpp src/frame_dump.cpp src/chromatic_aberration.cpp src/taa.cpp src/taa_jitter.cpp src/dither.cpp src/gamma.cpp src/texture_effect.cpp src/texture_filter.cpp src/texture_mipmap.cpp src/smaa.cpp src/fsr.cpp src/cas.cpp src/nr.cpp src/local_contrast.cpp src/fx_indicator.cpp src/window_override.cpp src/render_target.cpp src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp src/vr_mode.cpp src/dll_init.cpp)
 set_target_properties(${WRAPPER_NAME_CXX} PROPERTIES
     LINK_FLAGS "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/src/wrapper.def"
 )
@@ -63,6 +63,17 @@ set_target_properties(${WRAPPER_NAME_CXX} PROPERTIES
 set_target_properties(${WRAPPER_NAME_CXX} PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
 )
+# VR prototype (see vr_mode.h). openvr_api.dll is DELAY-loaded: the proxy must keep loading in a
+# game folder that does not have it, and vr_mode.cpp probes for it with LoadLibrary before the
+# first OpenVR call, so with vr=0 the DLL is never needed at all.
+target_include_directories(${WRAPPER_NAME_CXX} PRIVATE third_party/openvr/headers)
+target_link_libraries(${WRAPPER_NAME_CXX} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr/lib/win32/openvr_api.lib delayimp.lib)
+target_link_options(${WRAPPER_NAME_CXX} PRIVATE /DELAYLOAD:openvr_api.dll)
+add_custom_command(TARGET ${WRAPPER_NAME_CXX} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr/bin/win32/openvr_api.dll
+        $<TARGET_FILE_DIR:${WRAPPER_NAME_CXX}>)
 
 # Loads opengl32_enh32.dll by name (same output directory) and calls a couple of
 # functions through it, the same sanity check test.ts does for the x64 build.

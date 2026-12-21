@@ -267,6 +267,22 @@ struct AnaxConfig {
     // See perf_stats.h. Off by default; costs nothing measurable when off.
     bool debugStats = false;
 
+    // VR prototype (see vr_mode.h): mirrors the finished frame into SteamVR, turns head
+    // rotation into mouse look and Quest/Index controller input into keys and clicks. Off by
+    // default; when off, openvr_api.dll is never loaded.
+    bool vr = false;
+    // Degrees the game turns per mouse count. Quake II engines: m_yaw (0.022) * sensitivity.
+    float vrDegreesPerCount = 0.066f;
+    // 0 = SetCursorPos (exact, unaffected by Windows pointer acceleration; works for games that
+    // read the cursor), 1 = SendInput relative move (needed if the game uses DirectInput/raw).
+    int vrMouseMethod = 0;
+    bool vrInvertPitch = false;
+    // Smooth turn on the right stick, degrees per second at full deflection.
+    float vrTurnSpeed = 120.0f;
+    // Angular size of the game image relative to its true field of view. 1 = correct scale
+    // (what head tracking assumes); larger fills more of the headset's view.
+    float vrZoom = 1.0f;
+
     // Runs small GL_RGBA/GL_UNSIGNED_BYTE texture uploads in place (same dimensions - no
     // resize) at load time through a single stage (see texture_effect.h). `sharpen`/`cas` use
     // the `sharpness` value above; `invert` is a debug/demo aid for spotting which draws touch

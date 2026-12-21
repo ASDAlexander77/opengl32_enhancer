@@ -600,6 +600,19 @@ AnaxConfig ParseConfigFile(const char* path) {
             config.fxIndicator = ParseBool(value, config.fxIndicator, "fxIndicator");
         } else if (strcmp(key, "debugStats") == 0) {
             config.debugStats = ParseBool(value, config.debugStats, "debugStats");
+        } else if (strcmp(key, "vr") == 0) {
+            config.vr = ParseBool(value, config.vr, "vr");
+        } else if (strcmp(key, "vrDegreesPerCount") == 0) {
+            config.vrDegreesPerCount = ParseClampedFloat(value, 0.001f, 10.0f, config.vrDegreesPerCount,
+                                                         "vrDegreesPerCount");
+        } else if (strcmp(key, "vrMouseMethod") == 0) {
+            config.vrMouseMethod = ParseClampedInt(value, 0, 1, config.vrMouseMethod, "vrMouseMethod");
+        } else if (strcmp(key, "vrInvertPitch") == 0) {
+            config.vrInvertPitch = ParseBool(value, config.vrInvertPitch, "vrInvertPitch");
+        } else if (strcmp(key, "vrTurnSpeed") == 0) {
+            config.vrTurnSpeed = ParseClampedFloat(value, 0.0f, 720.0f, config.vrTurnSpeed, "vrTurnSpeed");
+        } else if (strcmp(key, "vrZoom") == 0) {
+            config.vrZoom = ParseClampedFloat(value, 0.25f, 4.0f, config.vrZoom, "vrZoom");
         } else if (strcmp(key, "anisotropy") == 0) {
             config.anisotropy = ParseClampedFloat(value, 0.0f, 16.0f, config.anisotropy, "anisotropy");
         } else if (strcmp(key, "autoMipmap") == 0) {
