@@ -8,6 +8,7 @@
 
 #include "config.h"
 #include "gl_loader.h"
+#include "modelview_capture.h"
 #include "projection_capture.h"
 #include "vr_mode.h"
 
@@ -39,8 +40,10 @@ vr::IVRSystem* g_system = nullptr;
 
 // GL objects, valid for g_glGeneration's context only.
 unsigned int g_glGeneration = 0;
-unsigned int g_eyeTex = 0;
-unsigned int g_eyeFbo = 0;
+// One texture per eye: the compositor is not guaranteed to have consumed the left image by the
+// time the right one would overwrite a shared texture.
+unsigned int g_eyeTex[2] = {};
+unsigned int g_eyeFbo[2] = {};
 uint32_t g_eyeWidth = 0;
 uint32_t g_eyeHeight = 0;
 
@@ -61,6 +64,73 @@ LARGE_INTEGER g_lastTick = {};
 uint32_t g_heldMask = 0;
 
 uint32_t g_frames = 0;
+
+// Diagnostics, logged about once a second so a single run answers "does head look reach the
+// game, and at what ratio": head rotation vs. counts injected vs. how far the game's camera
+// actually turned.
+struct Diag {
+    float headYaw = 0.0f, headPitch = 0.0f;   // accumulated head deltas, degrees
+    long countsX = 0, countsY = 0;            // accumulated injected counts
+    float camYaw = 0.0f, camPitch = 0.0f;     // accumulated game camera deltas, degrees
+    bool haveCam = false;
+    float lastCamYaw = 0.0f, lastCamPitch = 0.0f;
+    LARGE_INTEGER since = {};
+};
+Diag g_diag;
+
+void CameraAngles(float& yaw, float& pitch, bool& ok) {
+    CameraMatrix cam;
+    ok = GetCapturedCamera(cam);
+    if (!ok) {
+        return;
+    }
+    CameraPose pose;
+    DecomposeCamera(cam, pose);
+    const float* f = pose.forward;
+    // Quake world space: Z is up. Yaw measured so that turning right is positive.
+    yaw = -atan2f(f[1], f[0]) * 57.2958f;
+    pitch = atan2f(f[2], sqrtf(f[0] * f[0] + f[1] * f[1])) * 57.2958f;
+}
+
+void TrackDiagnostics() {
+    float yaw, pitch;
+    bool ok;
+    CameraAngles(yaw, pitch, ok);
+    if (ok) {
+        if (g_diag.haveCam) {
+            float d = yaw - g_diag.lastCamYaw;
+            if (d > 180.0f) d -= 360.0f;
+            if (d < -180.0f) d += 360.0f;
+            g_diag.camYaw += d;
+            g_diag.camPitch += pitch - g_diag.lastCamPitch;
+        }
+        g_diag.lastCamYaw = yaw;
+        g_diag.lastCamPitch = pitch;
+        g_diag.haveCam = true;
+    }
+    LARGE_INTEGER now, freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    if (g_diag.since.QuadPart == 0) {
+        g_diag.since = now;
+        return;
+    }
+    if ((now.QuadPart - g_diag.since.QuadPart) < freq.QuadPart) {
+        return;
+    }
+    float measured = (g_diag.countsX != 0) ? g_diag.camYaw / (float)g_diag.countsX : 0.0f;
+    printf("[opengl32_enh_cpp] vr: 1s head yaw %+.1f pitch %+.1f | sent x %+ld y %+ld | "
+           "game cam yaw %+.1f pitch %+.1f%s | measured deg/count x %.4f (config %.4f)\n",
+           g_diag.headYaw, g_diag.headPitch, g_diag.countsX, g_diag.countsY,
+           g_diag.camYaw, g_diag.camPitch, ok ? "" : " (no 3D camera)", measured,
+           GetAnaxConfig().vrDegreesPerCount);
+    Diag fresh;
+    fresh.haveCam = g_diag.haveCam;
+    fresh.lastCamYaw = g_diag.lastCamYaw;
+    fresh.lastCamPitch = g_diag.lastCamPitch;
+    fresh.since = now;
+    g_diag = fresh;
+}
 
 bool InitVr() {
     // Probe before the first delay-loaded call: a missing DLL would otherwise raise a structured
@@ -99,31 +169,36 @@ bool InitVr() {
                (atanf(r) - atanf(l)) * 57.2958f, (atanf(-t) - atanf(-b)) * 57.2958f);
     }
     printf("[opengl32_enh_cpp] vr: SteamVR up, eye target %ux%u\n", g_eyeWidth, g_eyeHeight);
+    // Prime the compositor: Submit before the first WaitGetPoses is an error.
+    vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
+    vr::VRCompositor()->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
     QueryPerformanceCounter(&g_lastTick);
     return true;
 }
 
 bool EnsureGlObjects(const GlComputeApi& gl) {
     unsigned int gen = GetGlContextGeneration();
-    if (g_eyeTex != 0 && gen == g_glGeneration) {
+    if (g_eyeTex[0] != 0 && gen == g_glGeneration) {
         return true;
     }
     // A new context: the old names belong to a context that is gone, just forget them.
-    g_eyeTex = 0;
-    g_eyeFbo = 0;
     g_glGeneration = gen;
 
-    gl.glGenTextures(1, &g_eyeTex);
-    gl.glBindTexture(kGlTexture2D, g_eyeTex);
-    gl.glTexStorage2D(kGlTexture2D, 1, kGlRgba8, (int)g_eyeWidth, (int)g_eyeHeight);
-    gl.glTexParameteri(kGlTexture2D, kGlTextureMinFilter, (int)kGlLinear);
-    gl.glTexParameteri(kGlTexture2D, kGlTextureMagFilter, (int)kGlLinear);
-    gl.glGenFramebuffers(1, &g_eyeFbo);
-    gl.glBindFramebuffer(kGlFramebuffer, g_eyeFbo);
-    gl.glFramebufferTexture2D(kGlFramebuffer, kGlColorAttachment0, kGlTexture2D, g_eyeTex, 0);
-    bool ok = gl.glCheckFramebufferStatus(kGlFramebuffer) == kGlFramebufferComplete;
+    gl.glGenTextures(2, g_eyeTex);
+    gl.glGenFramebuffers(2, g_eyeFbo);
+    bool ok = true;
+    for (int eye = 0; eye < 2; ++eye) {
+        gl.glBindTexture(kGlTexture2D, g_eyeTex[eye]);
+        gl.glTexStorage2D(kGlTexture2D, 1, kGlRgba8, (int)g_eyeWidth, (int)g_eyeHeight);
+        gl.glTexParameteri(kGlTexture2D, kGlTextureMinFilter, (int)kGlLinear);
+        gl.glTexParameteri(kGlTexture2D, kGlTextureMagFilter, (int)kGlLinear);
+        gl.glBindFramebuffer(kGlFramebuffer, g_eyeFbo[eye]);
+        gl.glFramebufferTexture2D(kGlFramebuffer, kGlColorAttachment0, kGlTexture2D, g_eyeTex[eye], 0);
+        ok = ok && gl.glCheckFramebufferStatus(kGlFramebuffer) == kGlFramebufferComplete;
+    }
     if (!ok) {
         printf("[opengl32_enh_cpp] vr: eye framebuffer incomplete\n");
+        g_eyeTex[0] = 0;
     }
     return ok;
 }
@@ -180,7 +255,7 @@ void SubmitEyes(const GlComputeApi& gl, void* hdc) {
         auto px = [&](float t) { return (t - e.left) / (e.right - e.left) * (float)g_eyeWidth; };
         auto py = [&](float t) { return (t - e.down) / (e.up - e.down) * (float)g_eyeHeight; };
 
-        gl.glBindFramebuffer(kGlDrawFramebuffer, g_eyeFbo);
+        gl.glBindFramebuffer(kGlDrawFramebuffer, g_eyeFbo[eye]);
         const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         gl.glClearBufferfv(kGlColor, 0, black);
 
@@ -193,7 +268,7 @@ void SubmitEyes(const GlComputeApi& gl, void* hdc) {
                              (int)lroundf(px(game.right * zoom)), (int)lroundf(py(game.up * zoom)),
                              kGlColorBufferBit, kGlLinear);
 
-        vr::Texture_t tex = {(void*)(uintptr_t)g_eyeTex, vr::TextureType_OpenGL, vr::ColorSpace_Gamma};
+        vr::Texture_t tex = {(void*)(uintptr_t)g_eyeTex[eye], vr::TextureType_OpenGL, vr::ColorSpace_Gamma};
         vr::EVRCompositorError err = vr::VRCompositor()->Submit((vr::EVREye)eye, &tex);
         if (err != vr::VRCompositorError_None && (g_frames % 300) == 0) {
             printf("[opengl32_enh_cpp] vr: Submit(eye %d) error %d\n", eye, (int)err);
@@ -402,12 +477,18 @@ void UpdatePosesAndInput(void* hdc) {
     float perCount = config.vrDegreesPerCount;
     // Mouse +x turns right, mouse +y looks down (unless the game's own invert is on).
     g_carryX += (dYaw + turn) / perCount;
-    g_carryY += (config.vrInvertPitch ? dPitch : -dPitch) / perCount;
+    if (config.vrHeadPitch) {
+        g_carryY += (config.vrInvertPitch ? dPitch : -dPitch) / perCount;
+    }
     int dx = (int)g_carryX;
     int dy = (int)g_carryY;
     g_carryX -= (float)dx;
     g_carryY -= (float)dy;
     MoveMouse(dx, dy, config.vrMouseMethod);
+    g_diag.headYaw += dYaw;
+    g_diag.headPitch += dPitch;
+    g_diag.countsX += dx;
+    g_diag.countsY += dy;
 }
 
 }  // namespace
@@ -435,6 +516,7 @@ void VrPresentFrame(void* hdc) {
         return;
     }
     SubmitEyes(gl, hdc);
+    TrackDiagnostics();
     UpdatePosesAndInput(hdc);
 
     ++g_frames;

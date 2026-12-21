@@ -609,6 +609,8 @@ AnaxConfig ParseConfigFile(const char* path) {
             config.vrMouseMethod = ParseClampedInt(value, 0, 1, config.vrMouseMethod, "vrMouseMethod");
         } else if (strcmp(key, "vrInvertPitch") == 0) {
             config.vrInvertPitch = ParseBool(value, config.vrInvertPitch, "vrInvertPitch");
+        } else if (strcmp(key, "vrHeadPitch") == 0) {
+            config.vrHeadPitch = ParseBool(value, config.vrHeadPitch, "vrHeadPitch");
         } else if (strcmp(key, "vrTurnSpeed") == 0) {
             config.vrTurnSpeed = ParseClampedFloat(value, 0.0f, 720.0f, config.vrTurnSpeed, "vrTurnSpeed");
         } else if (strcmp(key, "vrZoom") == 0) {

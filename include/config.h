@@ -277,6 +277,9 @@ struct AnaxConfig {
     // read the cursor), 1 = SendInput relative move (needed if the game uses DirectInput/raw).
     int vrMouseMethod = 0;
     bool vrInvertPitch = false;
+    // Head pitch -> mouse Y. Turn off if the game uses mouse Y for walking (Quake II with
+    // mouselook off) rather than for looking up and down.
+    bool vrHeadPitch = true;
     // Smooth turn on the right stick, degrees per second at full deflection.
     float vrTurnSpeed = 120.0f;
     // Angular size of the game image relative to its true field of view. 1 = correct scale
