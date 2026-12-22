@@ -13,6 +13,10 @@ no patching, no launcher.**
 > matched to your window's shape automatically. See
 > [Display](#display-widescreen-black-bars-and-fullscreen).
 
+> **🧪 Two experimental add-ons, as separate downloads:** play Anachronox in
+> **VR** through SteamVR, or run **NVIDIA DLSS 5** on an old OpenGL game. See
+> [Add-ons: VR and DLSS 5](#add-ons-vr-and-dlss-5).
+
 It is a drop-in `opengl32.dll` proxy: the DLL exports every function the real
 `opengl32.dll` does and forwards each call to the system OpenGL library, while
 hooking `wglSwapBuffers` to run a configurable chain of GPU post-process
@@ -32,6 +36,9 @@ fullscreen at the desktop resolution, and supersampling (see
 
 - [Quick start](#quick-start)
 - [Requirements](#requirements)
+- [Add-ons: VR and DLSS 5](#add-ons-vr-and-dlss-5)
+  - [VR (SteamVR)](#vr-steamvr)
+  - [NVIDIA DLSS 5 and DLAA](#nvidia-dlss-5-and-dlaa)
 - [Effects](#effects)
   - [The "FX" badge](#the-fx-badge)
   - [Ordering](#ordering)
@@ -98,6 +105,58 @@ it changes nothing about how the DLL behaves.
 Direct3D and Vulkan games are not affected — this proxy only sees OpenGL
 calls. If the GPU or driver cannot provide GL 4.3 compute, the affected stage
 prints a message and disables itself; the game keeps running unmodified.
+
+## Add-ons: VR and DLSS 5
+
+Two prototypes are developed on their own branches and published as
+pre-releases. Each is a complete build of this project with one large feature
+added, so download one of them *instead of* the regular archive. Both replace
+the same `opengl32.dll`, so they cannot be combined.
+
+| Add-on | What it adds | Needs | Download | Source |
+| --- | --- | --- | --- | --- |
+| **VR** | Play in a SteamVR headset | SteamVR and a headset | [v0.0.9-vr](https://github.com/ASDAlexander77/opengl32_enhancer/releases/tag/v0.0.9-vr) (`opengl32_enhancer_vr.zip`) | [`vr-prototype`](https://github.com/ASDAlexander77/opengl32_enhancer/tree/vr-prototype) |
+| **DLSS 5** | NVIDIA DLSS 5 and DLAA stages | An NVIDIA RTX GPU and a recent driver | [v0.0.8-dlss](https://github.com/ASDAlexander77/opengl32_enhancer/releases/tag/v0.0.8-dlss) (`opengl32_enhancer_dlss.zip`) | [`dlss5-prototype`](https://github.com/ASDAlexander77/opengl32_enhancer/tree/dlss5-prototype) |
+
+Newer versions, when there are any, are on the [releases page](https://github.com/ASDAlexander77/opengl32_enhancer/releases)
+with a `-vr` or `-dlss` suffix. To install one, unzip everything into the
+game's folder. That replaces `opengl32_enhancer.ini`, so back yours up first if
+you have changed it.
+
+### VR (SteamVR)
+
+In Anachronox the game world is all around you in stereoscopic 3D: you look
+around by moving your head, the HUD and menus appear in both eyes, and the VR
+controllers walk, turn, point and click. This full view needs the 1.02 build 46
+`anox.exe`. Anything else is shown on a flat screen fixed in the room.
+
+Start SteamVR with the headset connected, then start the game. VR is on in the
+archive's ini; `vr=0` turns it off. The controls and every `vr*` setting are
+described in the VR section at the end of
+[its `opengl32_enhancer.ini`](https://github.com/ASDAlexander77/opengl32_enhancer/blob/vr-prototype/opengl32_enhancer.ini).
+
+**Status: prototype, confirmed in Anachronox on a Meta Quest 3.** No other
+headset or game has been tested.
+
+### NVIDIA DLSS 5 and DLAA
+
+This adds two stages for the `effect=` line:
+
+- `dlss5` runs DLSS 5 (DLSS 3D-Guided Neural Rendering) over the finished frame.
+- `dlaa` is DLSS used purely for anti-aliasing, at native resolution. Use it in
+  place of `taa`, not together with it.
+
+DLSS 5 is 64-bit only, so a separate program, `dlss5_host.exe`, does the work
+and shares each frame with the game on the GPU. At 1600x1200 on an RTX 5080,
+`dlss5` takes about 2.4 ms per frame and `dlaa` about 0.9 ms. If the host
+cannot start, frames are shown without it.
+
+Neither stage is in the default `effect=` line, so add the one you want. The
+`dlss5*` settings are described in
+[its `opengl32_enhancer.ini`](https://github.com/ASDAlexander77/opengl32_enhancer/blob/dlss5-prototype/opengl32_enhancer.ini).
+
+**Status: prototype.** Only camera movement is tracked, so moving characters
+can smear or ghost.
 
 ## Effects
 
