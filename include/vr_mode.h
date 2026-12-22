@@ -9,10 +9,11 @@
 //     game's own glFrustum covers (so 1 degree in the game is 1 degree in the headset), and
 //     submits the SAME image to both eyes. Mono: it reads as a flat view at infinity. The
 //     desktop window keeps getting the frame too.
-//   - Head look: the headset's yaw/pitch change since the last frame is fed to the game as mouse
+//   - Head look (vrHeadLook, off by default): the headset's yaw/pitch change since the last frame is fed to the game as mouse
 //     movement, so the game's own camera, aim and cursor follow the head without touching the
 //     engine. Latency is one game frame plus whatever the game's mouse handling adds.
-//   - Controllers (SteamVR legacy input): left stick -> W/A/S/D, right stick X -> smooth turn,
+//   - Controllers (SteamVR legacy input): left stick -> W/A/S/D, right stick -> smooth turn
+//     and, unless head look is on, look up/down,
 //     right trigger -> left click, right grip -> right click, A -> Space, B -> Escape,
 //     X -> Enter, Y -> Tab, left trigger -> E, left grip -> Shift.
 //

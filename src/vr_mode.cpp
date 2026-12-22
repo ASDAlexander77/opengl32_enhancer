@@ -344,8 +344,8 @@ bool StickDir(float v, uint32_t bit, bool positive) {
     return held ? s > 0.3f : s > 0.5f;
 }
 
-void PollControllers(float dt, float& turnDegrees) {
-    turnDegrees = 0.0f;
+// turnDegrees: + = right. lookDegrees: + = up.
+void PollControllers(float dt, float& turnDegrees, float& lookDegrees) {
     vr::VRControllerState_t left = {}, right = {};
     bool haveLeft = false, haveRight = false;
     vr::TrackedDeviceIndex_t li = g_system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_LeftHand);
@@ -366,6 +366,7 @@ void PollControllers(float dt, float& turnDegrees) {
     float ltrig = haveLeft ? left.rAxis[1].x : 0.0f;
     float rtrig = haveRight ? right.rAxis[1].x : 0.0f;
     float rx = haveRight ? right.rAxis[0].x : 0.0f;
+    float ry = haveRight ? right.rAxis[0].y : 0.0f;
 
     static const Binding kForward = {1u << 0, 'W', false};
     static const Binding kBack = {1u << 1, 'S', false};
@@ -393,12 +394,14 @@ void PollControllers(float dt, float& turnDegrees) {
     ApplyBinding(kLTrig, ltrig > 0.6f || (haveLeft && btn(left, vr::k_EButton_SteamVR_Trigger)));
     ApplyBinding(kLGrip, haveLeft && btn(left, vr::k_EButton_Grip));
 
-    // Smooth turn with a dead zone, scaled so the edge of the dead zone is zero speed.
-    const float dead = 0.2f;
-    if (fabsf(rx) > dead) {
-        float s = (fabsf(rx) - dead) / (1.0f - dead);
-        turnDegrees = (rx > 0 ? s : -s) * GetAnaxConfig().vrTurnSpeed * dt;
-    }
+    // Smooth, with a dead zone scaled so its edge is zero speed.
+    auto rate = [dt](float v) {
+        const float dead = 0.2f;
+        float s = (fabsf(v) - dead) / (1.0f - dead);
+        return s > 0.0f ? copysignf(s, v) * GetAnaxConfig().vrTurnSpeed * dt : 0.0f;
+    };
+    turnDegrees = rate(rx);
+    lookDegrees = rate(ry);
 }
 
 void ReleaseAll() {
@@ -417,6 +420,30 @@ void ReleaseAll() {
         }
     }
     g_heldMask = 0;
+}
+
+// Head rotation since the last call, degrees: + = turned right / looking up. Zero when tracking
+// was lost, so regaining it does not snap the view.
+void HeadDelta(const vr::TrackedDevicePose_t& hmd, float& dYaw, float& dPitch) {
+    dYaw = dPitch = 0.0f;
+    if (!hmd.bPoseIsValid) {
+        g_haveLastHead = false;
+        return;
+    }
+    const vr::HmdMatrix34_t& m = hmd.mDeviceToAbsoluteTracking;
+    // The headset looks down its -Z axis.
+    float fx = -m.m[0][2], fy = -m.m[1][2], fz = -m.m[2][2];
+    float yaw = atan2f(fx, -fz) * 57.2958f;
+    float pitch = atan2f(fy, sqrtf(fx * fx + fz * fz)) * 57.2958f;
+    if (g_haveLastHead) {
+        dYaw = yaw - g_lastYaw;
+        if (dYaw > 180.0f) dYaw -= 360.0f;
+        if (dYaw < -180.0f) dYaw += 360.0f;
+        dPitch = pitch - g_lastPitch;
+    }
+    g_lastYaw = yaw;
+    g_lastPitch = pitch;
+    g_haveLastHead = true;
 }
 
 // Waits for the compositor's pacing, then turns this frame's head rotation and controller
@@ -443,39 +470,20 @@ void UpdatePosesAndInput(void* hdc) {
         return;
     }
 
-    float turn = 0.0f;
-    PollControllers(dt, turn);
-
-    const vr::TrackedDevicePose_t& hmd = poses[vr::k_unTrackedDeviceIndex_Hmd];
-    if (!hmd.bPoseIsValid) {
-        g_haveLastHead = false;
-        return;
-    }
-    const vr::HmdMatrix34_t& m = hmd.mDeviceToAbsoluteTracking;
-    // The headset looks down its -Z axis.
-    float fx = -m.m[0][2], fy = -m.m[1][2], fz = -m.m[2][2];
-    float yaw = atan2f(fx, -fz) * 57.2958f;                       // + = turned right
-    float pitch = atan2f(fy, sqrtf(fx * fx + fz * fz)) * 57.2958f;  // + = looking up
-
-    if (!g_haveLastHead) {
-        g_lastYaw = yaw;
-        g_lastPitch = pitch;
-        g_haveLastHead = true;
-    }
-    float dYaw = yaw - g_lastYaw;
-    if (dYaw > 180.0f) dYaw -= 360.0f;
-    if (dYaw < -180.0f) dYaw += 360.0f;
-    float dPitch = pitch - g_lastPitch;
-    g_lastYaw = yaw;
-    g_lastPitch = pitch;
-
     const AnaxConfig& config = GetAnaxConfig();
+    float turn = 0.0f, look = 0.0f;
+    PollControllers(dt, turn, look);
+
+    float dYaw = 0.0f, dPitch = 0.0f;
+    if (config.vrHeadLook) {
+        HeadDelta(poses[vr::k_unTrackedDeviceIndex_Hmd], dYaw, dPitch);
+        look = config.vrHeadPitch ? dPitch : 0.0f;
+    }
+
     float perCount = config.vrDegreesPerCount;
     // Mouse +x turns right, mouse +y looks down (unless the game's own invert is on).
     g_carryX += (dYaw + turn) / perCount;
-    if (config.vrHeadPitch) {
-        g_carryY += (config.vrInvertPitch ? dPitch : -dPitch) / perCount;
-    }
+    g_carryY += (config.vrInvertPitch ? look : -look) / perCount;
     int dx = (int)g_carryX;
     int dy = (int)g_carryY;
     g_carryX -= (float)dx;

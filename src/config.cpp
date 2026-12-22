@@ -602,6 +602,8 @@ AnaxConfig ParseConfigFile(const char* path) {
             config.debugStats = ParseBool(value, config.debugStats, "debugStats");
         } else if (strcmp(key, "vr") == 0) {
             config.vr = ParseBool(value, config.vr, "vr");
+        } else if (strcmp(key, "vrHeadLook") == 0) {
+            config.vrHeadLook = ParseBool(value, config.vrHeadLook, "vrHeadLook");
         } else if (strcmp(key, "vrDegreesPerCount") == 0) {
             config.vrDegreesPerCount = ParseClampedFloat(value, 0.001f, 10.0f, config.vrDegreesPerCount,
                                                          "vrDegreesPerCount");
