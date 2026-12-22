@@ -270,7 +270,19 @@ struct AnaxConfig {
     // VR prototype (see vr_mode.h): mirrors the finished frame into SteamVR and turns
     // Quest/Index controller input into mouse look, keys and clicks. Off by default; when off, openvr_api.dll is never loaded.
     bool vr = false;
-    // Off: the game is on a screen fixed in the room and the right stick also looks up and down.
+    // Full view: the game world all around, in 3D, drawn once per eye by the game itself; looking
+    // around moves only your view, not the game's camera or aim. Needs a game vr_game.h knows
+    // (Anachronox); otherwise, or with false, the game is on a screen. Read when VR starts.
+    bool vrFullView = true;
+    // Full view: game units per metre. Quake II's player is 56 units tall. Smaller makes the world
+    // look bigger.
+    float vrWorldScale = 32.0f;
+    // Full view: resolution per eye relative to what SteamVR asks for. Lower is faster.
+    float vrRenderScale = 0.8f;
+    // Mouse movement per right controller rotation: 1 = the game turns as far as the hand does,
+    // 0 = off.
+    float vrPointer = 1.0f;
+    // Without the full view - off: the game is on a screen fixed in the room and the right stick also looks up and down.
     // On: the picture is attached to the head, and head rotation becomes mouse look. Off by
     // default: in play it was more distracting than helpful. Read when VR starts.
     bool vrHeadLook = false;

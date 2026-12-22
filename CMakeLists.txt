@@ -44,7 +44,7 @@ endif()
 # Plain C++ proxy - see generators/gen_wrapper_cpp.py. Exports under the real function
 # names via the .def file (a __declspec(dllexport) alone would get __stdcall's "@N"
 # decoration on x86, which wouldn't match what a host app imports by name).
-add_library(${WRAPPER_NAME_CXX} SHARED src/wrapper.cpp src/pixel_invert.cpp src/config.cpp src/debug_log.cpp src/gl_loader.cpp src/post_effects.cpp src/bilinear_upscale.cpp src/nis_effect.cpp src/hdr_look.cpp src/bloom.cpp src/lut_grading.cpp src/vignette.cpp src/depth_vignette.cpp src/ssao.cpp src/dof.cpp src/fog.cpp src/light_shafts.cpp src/ssr.cpp src/projection_capture.cpp src/modelview_capture.cpp src/world_capture.cpp src/motion_blur.cpp src/frame_dump.cpp src/chromatic_aberration.cpp src/taa.cpp src/taa_jitter.cpp src/dither.cpp src/gamma.cpp src/texture_effect.cpp src/texture_filter.cpp src/texture_mipmap.cpp src/smaa.cpp src/fsr.cpp src/cas.cpp src/nr.cpp src/local_contrast.cpp src/fx_indicator.cpp src/window_override.cpp src/render_target.cpp src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp src/vr_mode.cpp src/vr_bridge.cpp src/dll_init.cpp)
+add_library(${WRAPPER_NAME_CXX} SHARED src/wrapper.cpp src/pixel_invert.cpp src/config.cpp src/debug_log.cpp src/gl_loader.cpp src/post_effects.cpp src/bilinear_upscale.cpp src/nis_effect.cpp src/hdr_look.cpp src/bloom.cpp src/lut_grading.cpp src/vignette.cpp src/depth_vignette.cpp src/ssao.cpp src/dof.cpp src/fog.cpp src/light_shafts.cpp src/ssr.cpp src/projection_capture.cpp src/modelview_capture.cpp src/world_capture.cpp src/motion_blur.cpp src/frame_dump.cpp src/chromatic_aberration.cpp src/taa.cpp src/taa_jitter.cpp src/dither.cpp src/gamma.cpp src/texture_effect.cpp src/texture_filter.cpp src/texture_mipmap.cpp src/smaa.cpp src/fsr.cpp src/cas.cpp src/nr.cpp src/local_contrast.cpp src/fx_indicator.cpp src/window_override.cpp src/render_target.cpp src/srgb_convert.cpp src/hud_mask.cpp src/perf_stats.cpp src/vr_mode.cpp src/vr_bridge.cpp src/vr_game.cpp src/dll_init.cpp)
 set_target_properties(${WRAPPER_NAME_CXX} PROPERTIES
     LINK_FLAGS "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/src/wrapper.def"
 )
@@ -117,6 +117,8 @@ add_executable(projection_capture_test src/projection_capture_test.cpp src/proje
 
 # Where the room-fixed VR screen is placed - pure math, see vr_screen_test.cpp.
 add_executable(vr_screen_test src/vr_screen_test.cpp)
+# The full VR view's matrices - see vr_view_test.cpp.
+add_executable(vr_view_test src/vr_view_test.cpp)
 
 # Pure CPU: the lazy-generation decision rule from texture_mipmap.h - which textures are
 # candidates, and the world-pass-only gate that keeps HUD artwork out - with no GL context.
@@ -501,6 +503,7 @@ foreach(test_target
     taa_jitter_test
     projection_capture_test
     vr_screen_test
+    vr_view_test
     texture_mipmap_test
     render_target_test)
     add_test(NAME ${test_target} COMMAND ${test_target}

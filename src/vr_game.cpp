@@ -1,0 +1,108 @@
+// See vr_game.h.
+#include <windows.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "vr_game.h"
+
+namespace {
+
+// Addresses as the files are linked; anox.exe has no relocations, ref_gl.dll may be moved.
+constexpr uintptr_t kExeBase = 0x00400000;
+constexpr uintptr_t kRefBase = 0x10000000;
+constexpr uintptr_t kStereoCvar = 0x01099E78;      // cvar_t* cl_stereo
+constexpr uintptr_t kSeparationCvar = 0x01099E7C;  // cvar_t* cl_stereo_separation
+constexpr uintptr_t kLoopExit = 0x0042D429;        // jmp out of the per-eye loop
+constexpr uintptr_t kRefStereoEnabled = 0x100D962C;
+constexpr uintptr_t kRefFrustum = 0x100D9200;      // cplane_t[4]
+constexpr size_t kCvarValue = 0x14;
+
+struct Plane {
+    float normal[3];
+    float dist;
+    unsigned char type, signbits, pad[2];
+};
+static_assert(sizeof(Plane) == 0x14, "cplane_t");
+
+bool InImage(uintptr_t base, uintptr_t address, size_t size) {
+    auto dos = (const IMAGE_DOS_HEADER*)base;
+    auto nt = (const IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    return address >= base && address + size <= base + nt->OptionalHeader.SizeOfImage;
+}
+
+bool Matches(uintptr_t base, uintptr_t address, const unsigned char* bytes, size_t size) {
+    return InImage(base, address, size) && memcmp((const void*)address, bytes, size) == 0;
+}
+
+bool ExeMatches() {
+    uintptr_t base = (uintptr_t)GetModuleHandleA(nullptr);
+    const unsigned char separation[] = {0xA1, 0x7C, 0x9E, 0x09, 0x01, 0xD9, 0x40, 0x14};
+    const unsigned char stereo[] = {0x8B, 0x15, 0x78, 0x9E, 0x09, 0x01, 0xD9, 0x42, 0x14};
+    const unsigned char nextEye[] = {0xE9, 0xA6, 0xFE, 0xFF, 0xFF};
+    if (base != kExeBase || !InImage(base, kSeparationCvar, 4) ||
+        !Matches(base, 0x0042D224, separation, sizeof(separation)) ||
+        !Matches(base, 0x0042D274, stereo, sizeof(stereo)) ||
+        !Matches(base, kLoopExit + 2, nextEye, sizeof(nextEye))) {
+        return false;
+    }
+    const unsigned char* jump = (const unsigned char*)kLoopExit;
+    return jump[0] == 0xEB && (jump[1] == 0x05 || jump[1] == 0x00);
+}
+
+// Offset to add to a ref_gl address, or false. Looked up each time: a mode change reloads it.
+bool RefDelta(uintptr_t& delta) {
+    uintptr_t base = (uintptr_t)GetModuleHandleA("ref_gl.dll");
+    if (base == 0) return false;
+    delta = base - kRefBase;
+    unsigned char cull[6] = {0xD9, 0x80};  // fld [eax + frustum.dist], in R_CullBox
+    unsigned char begin[6] = {0x83, 0x3D};  // cmp [stereo_enabled], in BeginFrame
+    uint32_t dist = (uint32_t)(kRefFrustum + 0x0C + delta), enabled = (uint32_t)(kRefStereoEnabled + delta);
+    memcpy(cull + 2, &dist, 4);
+    memcpy(begin + 2, &enabled, 4);
+    return Matches(base, 0x10013DD2 + delta, cull, sizeof(cull)) &&
+           Matches(base, 0x1002E639 + delta, begin, sizeof(begin));
+}
+
+}  // namespace
+
+bool VrGameSupported() {
+    uintptr_t delta;
+    return ExeMatches() && RefDelta(delta);
+}
+
+void VrGameEnableStereo() {
+    uintptr_t delta;
+    unsigned char* stereo = *(unsigned char**)kStereoCvar;
+    unsigned char* separation = *(unsigned char**)kSeparationCvar;
+    if (stereo == nullptr || separation == nullptr || !RefDelta(delta)) {
+        return;
+    }
+    unsigned char* jump = (unsigned char*)kLoopExit;
+    if (jump[1] != 0x00) {
+        DWORD old;
+        if (!VirtualProtect(jump, 2, PAGE_EXECUTE_READWRITE, &old)) {
+            return;
+        }
+        jump[1] = 0x00;  // fall into "next eye" instead of leaving the loop
+        VirtualProtect(jump, 2, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), jump, 2);
+        printf("[opengl32_enh_cpp] vr: the game now draws each frame once per eye\n");
+    }
+    // Only its sign matters, telling the renderer which eye it is; the real eye positions come
+    // from the headset.
+    *(float*)(separation + kCvarValue) = 0.001f;
+    *(float*)(stereo + kCvarValue) = 1.0f;
+    *(int*)(kRefStereoEnabled + delta) = 1;
+}
+
+void VrGameDisableCulling() {
+    uintptr_t delta;
+    if (!RefDelta(delta)) {
+        return;
+    }
+    Plane* planes = (Plane*)(kRefFrustum + delta);
+    for (int i = 0; i < 4; ++i) {
+        planes[i] = {{0.0f, 0.0f, 0.0f}, -1e30f, 0, 0, {0, 0}};  // everything is on the inside
+    }
+}

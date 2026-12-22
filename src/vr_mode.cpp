@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 
 #include "openvr.h"
 
@@ -10,9 +11,13 @@
 #include "gl_loader.h"
 #include "modelview_capture.h"
 #include "projection_capture.h"
+#include "post_effects.h"
+#include "render_target.h"
 #include "vr_bridge.h"
+#include "vr_game.h"
 #include "vr_mode.h"
 #include "vr_screen.h"
+#include "vr_view.h"
 
 namespace {
 
@@ -55,13 +60,46 @@ float g_recenterIn = -1.0f;  // seconds until a pending recentre; negative = non
 
 // Per-eye tangent extents from GetProjectionRaw, converted to "up is positive":
 // left < 0 < right, down < 0 < up.
-struct EyeTangents { float left, right, down, up; };
+using EyeTangents = VrTangents;
 EyeTangents g_eyeTan[2] = {};
 
-// Head tracking.
-bool g_haveLastHead = false;
-float g_lastYaw = 0.0f;
-float g_lastPitch = 0.0f;
+// ---- Full view (config.vrFullView): the game draws each frame once per eye, see vr_game.h ----
+//
+// g_viewFrame: the image being drawn now is one of ours - latched when it starts, since the hooks
+// below and the swap at its end must agree. g_eye: which one, from the game's glDrawBuffer.
+bool g_fullView = false;
+bool g_viewFrame = false;
+enum Eye { kLeft = 0, kRight = 1, kBoth = 2 };  // kBoth: a single image, e.g. a loading screen
+int g_eye = kBoth;
+bool g_holdSwap = false;
+bool g_awaitModelview = false;
+VrTangents g_bothTan = {-1.0f, 1.0f, -1.0f, 1.0f};  // covers both eyes
+VrMat4 g_eyeToHead[3];
+VrMat4 g_head;
+VrMat4 g_anchor;  // where the viewer sits: the upright frame that stands in for the game's camera
+bool g_haveAnchor = false;
+int g_viewport[4] = {};  // the game's last glViewport, in its own coordinates
+bool g_worldSeen = false;  // this image has a 3D world, so the HUD must line up with it
+float g_panelTanX = 0.75f;
+float g_panelTanY = 0.5625f;
+int g_baseWidth = 0;
+int g_baseHeight = 0;
+constexpr float kPanelDistance = 3.0f;  // metres
+
+// OPENGL32_ENH_VR_SIM=1 in the environment runs the full view with a made-up headset and no
+// SteamVR, turns it a quarter turn every couple of seconds, and writes both eyes for each
+// direction to vr_sim_left/right_<degrees>.bmp. For development; it sends no input.
+bool g_sim = false;
+
+// Orientation change of a tracked device since the last call, degrees.
+struct Turn {
+    bool have = false;
+    float yaw = 0.0f, pitch = 0.0f;
+};
+Turn g_headTurn;
+Turn g_pointerTurn;
+float g_pointerYaw = 0.0f;  // pointer motion not yet passed on, see SmoothPointer
+float g_pointerPitch = 0.0f;
 float g_carryX = 0.0f;  // sub-count remainders, so slow head motion is not lost to rounding
 float g_carryY = 0.0f;
 LARGE_INTEGER g_lastTick = {};
@@ -158,8 +196,9 @@ void CreateScreen() {
     g_texHeight = kScreenTexHeight;
 }
 
-// Puts the screen in front of the head when the headset is put on and when asked to.
-void UpdateScreen(const vr::TrackedDevicePose_t& hmd, float dt) {
+// True when the picture should be put in front of the head: at first, when the headset is put on,
+// and on request (g_recenterIn). Only ever with a valid pose.
+bool RecenterDue(const vr::TrackedDevicePose_t& hmd, bool placed, float dt) {
     vr::VRControllerState_t state = {};
     bool worn = g_system->GetControllerState(vr::k_unTrackedDeviceIndex_Hmd, &state, sizeof(state)) &&
                 (state.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_ProximitySensor)) != 0;
@@ -176,9 +215,13 @@ void UpdateScreen(const vr::TrackedDevicePose_t& hmd, float dt) {
         if (due) {
             g_recenterIn = 0.0f;  // retry once tracking is back
         }
-        return;
+        return false;
     }
-    if (g_screenPlaced && !due) {
+    return due || !placed;
+}
+
+void UpdateScreen(const vr::TrackedDevicePose_t& hmd, float dt) {
+    if (!RecenterDue(hmd, g_screenPlaced, dt)) {
         return;
     }
     vr::HmdMatrix34_t screen;
@@ -190,7 +233,79 @@ void UpdateScreen(const vr::TrackedDevicePose_t& hmd, float dt) {
     g_screenPlaced = true;
 }
 
+void UpdateHead(const vr::TrackedDevicePose_t& hmd, float dt) {
+    if (RecenterDue(hmd, g_haveAnchor, dt)) {
+        float upright[3][4];
+        VrScreenTransform(hmd.mDeviceToAbsoluteTracking.m, 0.0f, upright);
+        g_anchor = VrFromPose(upright);
+        g_haveAnchor = true;
+        printf("[opengl32_enh_cpp] vr: view centred\n");
+    }
+    if (hmd.bPoseIsValid) {
+        g_head = VrFromPose(hmd.mDeviceToAbsoluteTracking.m);
+    }
+}
+
+// Sets up everything that follows from g_texWidth/Height (per eye) and g_eyeTan.
+void StartFullView() {
+    AnaxConfig& config = GetMutableAnaxConfig();
+    g_fullView = true;
+    g_texWidth = (uint32_t)((float)g_texWidth * config.vrRenderScale);
+    g_texHeight = (uint32_t)((float)g_texHeight * config.vrRenderScale);
+    g_baseWidth = (int)g_texWidth;
+    g_baseHeight = (int)g_texHeight;
+    // The game renders through the supersampling target, at exactly an eye's size. Its aspect is
+    // the lens's, so widescreen has nothing to correct.
+    config.renderWidth = g_baseWidth;
+    config.renderHeight = g_baseHeight;
+    config.widescreen = false;
+    // These blend with the previous image, which is now the other eye's, or bend each eye's image
+    // about a centre that is not the lens's.
+    int kept = 0;
+    for (int i = 0; i < config.stageCount; ++i) {
+        EffectKind k = config.stages[i];
+        if (k != EffectKind::Taa && k != EffectKind::MotionBlur && k != EffectKind::ChromaticAberration) {
+            config.stages[kept++] = k;
+        }
+    }
+    config.stageCount = kept;
+    config.taaJitter = false;
+    config.fxIndicator = false;  // a corner badge sits in a different place in each eye
+
+    g_bothTan = {fminf(g_eyeTan[0].left, g_eyeTan[1].left), fmaxf(g_eyeTan[0].right, g_eyeTan[1].right),
+                 fminf(g_eyeTan[0].down, g_eyeTan[1].down), fmaxf(g_eyeTan[0].up, g_eyeTan[1].up)};
+    const float none[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+    g_head = g_anchor = g_eyeToHead[kBoth] = VrFromPose(none);
+    for (int eye = 0; eye < 2; ++eye) {
+        if (g_sim) {
+            const float side[3][4] = {{1, 0, 0, eye == kLeft ? -0.032f : 0.032f}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+            g_eyeToHead[eye] = VrFromPose(side);
+        } else {
+            g_eyeToHead[eye] = VrFromPose(g_system->GetEyeToHeadTransform((vr::EVREye)eye).m);
+        }
+    }
+    printf("[opengl32_enh_cpp] vr: full view, %ux%u per eye\n", g_texWidth, g_texHeight);
+}
+
+bool InitSim() {
+    g_sim = true;
+    g_texWidth = 2576;
+    g_texHeight = 2696;
+    g_eyeTan[0] = {-0.933f, 1.0f, -1.111f, 1.192f};
+    g_eyeTan[1] = {-1.0f, 0.933f, -1.111f, 1.192f};
+    if (!VrGameSupported()) {
+        printf("[opengl32_enh_cpp] vr: simulation needs the full view, which does not know this game\n");
+        return false;
+    }
+    StartFullView();
+    return true;
+}
+
 bool InitVr() {
+    char sim[4] = {};
+    if (GetEnvironmentVariableA("OPENGL32_ENH_VR_SIM", sim, sizeof(sim)) != 0 && sim[0] == '1') {
+        return InitSim();
+    }
     // Probe before the first delay-loaded call: a missing DLL would otherwise raise a structured
     // exception from inside the game's SwapBuffers.
     if (LoadLibraryA("openvr_api.dll") == nullptr) {
@@ -227,8 +342,15 @@ bool InitVr() {
                (atanf(r) - atanf(l)) * 57.2958f, (atanf(-t) - atanf(-b)) * 57.2958f);
     }
     printf("[opengl32_enh_cpp] vr: SteamVR up, eye target %ux%u\n", g_texWidth, g_texHeight);
-    if (!GetAnaxConfig().vrHeadLook) {
-        CreateScreen();
+    if (GetAnaxConfig().vrFullView && VrGameSupported()) {
+        StartFullView();
+    } else {
+        if (GetAnaxConfig().vrFullView) {
+            printf("[opengl32_enh_cpp] vr: the full view does not know this game, using a screen\n");
+        }
+        if (!GetAnaxConfig().vrHeadLook) {
+            CreateScreen();
+        }
     }
     g_system->GetOutputDevice(&g_adapterLuid, vr::TextureType_DirectX);
     // Prime the compositor: Submit before the first WaitGetPoses is an error.
@@ -525,28 +647,40 @@ void ReleaseAll() {
     g_heldMask = 0;
 }
 
-// Head rotation since the last call, degrees: + = turned right / looking up. Zero when tracking
-// was lost, so regaining it does not snap the view.
-void HeadDelta(const vr::TrackedDevicePose_t& hmd, float& dYaw, float& dPitch) {
+// Rotation of a device since the last call, degrees: + = turned right / tilted up. Zero when
+// tracking was lost, so regaining it does not snap the view.
+void PoseDelta(Turn& turn, const vr::TrackedDevicePose_t& pose, float& dYaw, float& dPitch) {
     dYaw = dPitch = 0.0f;
-    if (!hmd.bPoseIsValid) {
-        g_haveLastHead = false;
+    if (!pose.bPoseIsValid) {
+        turn.have = false;
         return;
     }
-    const vr::HmdMatrix34_t& m = hmd.mDeviceToAbsoluteTracking;
-    // The headset looks down its -Z axis.
+    const vr::HmdMatrix34_t& m = pose.mDeviceToAbsoluteTracking;
+    // Devices point down their -Z axis.
     float fx = -m.m[0][2], fy = -m.m[1][2], fz = -m.m[2][2];
+    float flat = sqrtf(fx * fx + fz * fz);
     float yaw = atan2f(fx, -fz) * 57.2958f;
-    float pitch = atan2f(fy, sqrtf(fx * fx + fz * fz)) * 57.2958f;
-    if (g_haveLastHead) {
-        dYaw = yaw - g_lastYaw;
+    float pitch = atan2f(fy, flat) * 57.2958f;
+    if (turn.have) {
+        dYaw = yaw - turn.yaw;
         if (dYaw > 180.0f) dYaw -= 360.0f;
         if (dYaw < -180.0f) dYaw += 360.0f;
-        dPitch = pitch - g_lastPitch;
+        dYaw *= flat;  // near vertical, a small wobble is a large change of heading
+        dPitch = pitch - turn.pitch;
     }
-    g_lastYaw = yaw;
-    g_lastPitch = pitch;
-    g_haveLastHead = true;
+    turn.yaw = yaw;
+    turn.pitch = pitch;
+    turn.have = true;
+}
+
+// A held-out hand trembles, and the whole view would tremble with it: small motions are passed
+// on gradually (so a tremble cancels out), large ones almost at once. Nothing is lost.
+float SmoothPointer(float& pending, float delta) {
+    pending += delta;
+    float share = fminf(1.0f, 0.12f + fabsf(pending) / 2.0f);
+    float out = pending * share;
+    pending -= out;
+    return out;
 }
 
 // Waits for the compositor's pacing, then turns this frame's head rotation and controller
@@ -564,7 +698,9 @@ void UpdatePosesAndInput(void* hdc) {
         dt = 0.1f;  // a hitch (loading) must not turn into a huge spin
     }
 
-    if (g_overlay != vr::k_ulOverlayHandleInvalid) {
+    if (g_fullView) {
+        UpdateHead(poses[vr::k_unTrackedDeviceIndex_Hmd], dt);
+    } else if (g_overlay != vr::k_ulOverlayHandleInvalid) {
         UpdateScreen(poses[vr::k_unTrackedDeviceIndex_Hmd], dt);
     }
 
@@ -573,7 +709,8 @@ void UpdatePosesAndInput(void* hdc) {
     HWND hwnd = WindowFromDC((HDC)hdc);
     if (hwnd == nullptr || GetForegroundWindow() != GetAncestor(hwnd, GA_ROOT)) {
         ReleaseAll();
-        g_haveLastHead = false;
+        g_headTurn.have = g_pointerTurn.have = false;
+        g_pointerYaw = g_pointerPitch = 0.0f;
         return;
     }
 
@@ -582,9 +719,18 @@ void UpdatePosesAndInput(void* hdc) {
     PollControllers(dt, turn, look);
 
     float dYaw = 0.0f, dPitch = 0.0f;
-    if (config.vrHeadLook) {
-        HeadDelta(poses[vr::k_unTrackedDeviceIndex_Hmd], dYaw, dPitch);
+    if (config.vrHeadLook && !g_fullView) {
+        PoseDelta(g_headTurn, poses[vr::k_unTrackedDeviceIndex_Hmd], dYaw, dPitch);
         look = config.vrHeadPitch ? dPitch : 0.0f;
+    }
+
+    vr::TrackedDeviceIndex_t hand =
+        g_system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
+    if (config.vrPointer > 0.0f && hand < vr::k_unMaxTrackedDeviceCount) {
+        float yaw, pitch;
+        PoseDelta(g_pointerTurn, poses[hand], yaw, pitch);
+        turn += SmoothPointer(g_pointerYaw, yaw * config.vrPointer);
+        look += SmoothPointer(g_pointerPitch, pitch * config.vrPointer);
     }
 
     float perCount = config.vrDegreesPerCount;
@@ -602,7 +748,279 @@ void UpdatePosesAndInput(void* hdc) {
     g_diag.countsY += dy;
 }
 
+// ---- Full view, per image ----
+
+typedef void(APIENTRY* PfnMatrix)(const float*);
+PfnMatrix RealMultMatrix() {
+    static PfnMatrix fn = [] {
+        // The system DLL by full path: by name this would find the proxy's own export.
+        char path[MAX_PATH + 16] = {};
+        GetSystemDirectoryA(path, MAX_PATH);
+        strcat_s(path, "\\opengl32.dll");
+        HMODULE real = LoadLibraryA(path);
+        return real ? (PfnMatrix)GetProcAddress(real, "glMultMatrixf") : nullptr;
+    }();
+    return fn;
+}
+
+const VrTangents& ViewTangents() { return g_eye == kBoth ? g_bothTan : g_eyeTan[g_eye]; }
+
+bool Drawing() { return g_viewFrame && IsSupersampleActive(); }
+
+// The game's whole screen, in its own coordinates.
+void GameScreen(int& w, int& h) {
+    w = g_viewport[2];
+    h = g_viewport[3];
+    GetReferenceViewport(w, h);
+}
+
+// The 3D world, as opposed to a portrait or a model in a menu: as wide as the screen, though a
+// cutscene's letterbox can make it less tall.
+bool IsWorldViewport() {
+    int w = 0, h = 0;
+    GameScreen(w, h);
+    return g_viewport[2] * 20 >= w * 19 && g_viewport[3] * 2 >= h;
+}
+
+void ApplyPanel() {
+    int w = 0, h = 0;
+    GameScreen(w, h);
+    PfnMatrix mult = RealMultMatrix();
+    if (w <= 0 || h <= 0 || mult == nullptr) {
+        return;
+    }
+    float zoom = g_worldSeen ? 1.0f : GetAnaxConfig().vrZoom;
+    VrTangents rect = {2.0f * g_viewport[0] / w - 1.0f, 2.0f * (g_viewport[0] + g_viewport[2]) / w - 1.0f,
+                       2.0f * g_viewport[1] / h - 1.0f, 2.0f * (g_viewport[1] + g_viewport[3]) / h - 1.0f};
+    VrMat4 view = VrEyeView(g_anchor, g_head, g_eyeToHead[g_eye], 1.0f);
+    VrMat4 panel = VrPanel(ViewTangents(), view, rect, kPanelDistance * g_panelTanX * zoom,
+                           kPanelDistance * g_panelTanY * zoom, kPanelDistance);
+    mult(panel.m);
+}
+
+// Writes the locked bridge texture `index` next to the DLL's log, for the simulation.
+void SaveEye(const GlComputeApi& gl, int index, const char* name) {
+    int w = (int)g_texWidth, h = (int)g_texHeight, stride = (w * 3 + 3) & ~3;
+    char* pixels = (char*)malloc((size_t)stride * h);
+    if (pixels == nullptr) return;
+    gl.glBindFramebuffer(kGlReadFramebuffer, VrBridgeFramebuffer(index));
+    gl.glReadBuffer(0x8CE0);
+    gl.glPixelStorei(0x0D05, 4);
+    gl.glReadPixels(0, 0, w, h, 0x80E0, 0x1401, pixels);  // GL_BGR, GL_UNSIGNED_BYTE
+    BITMAPFILEHEADER file = {0x4D42, 0, 0, 0, sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER)};
+    BITMAPINFOHEADER info = {sizeof(info), w, -h, 1, 24};  // negative: row 0 is the top
+    FILE* f = fopen(name, "wb");
+    if (f != nullptr) {
+        fwrite(&file, sizeof(file), 1, f);
+        fwrite(&info, sizeof(info), 1, f);
+        fwrite(pixels, 1, (size_t)stride * h, f);
+        fclose(f);
+    }
+    free(pixels);
+}
+
+// The eye's image is in the bridge (see VrBeforeEffects). Shows the middle of it in the window,
+// and once both eyes are done hands them to SteamVR.
+void FinishView(const GlComputeApi& gl, void* hdc) {
+    int slot = g_eye == kRight ? 1 : 0;
+    int prevRead = 0, prevDraw = 0;
+    gl.glGetIntegerv(kGlReadFramebufferBinding, &prevRead);
+    gl.glGetIntegerv(kGlDrawFramebufferBinding, &prevDraw);
+    bool scissor = gl.glIsEnabled(kGlScissorTest) != 0;
+    if (scissor) gl.glDisable(kGlScissorTest);
+
+    g_holdSwap = g_eye == kLeft;  // the window shows whole frames only
+    HWND hwnd = WindowFromDC((HDC)hdc);
+    RECT rc = {};
+    if (!g_holdSwap && hwnd != nullptr && GetClientRect(hwnd, &rc) && rc.right > 0 && rc.bottom > 0) {
+        int w = (int)g_texWidth, h = (int)g_texHeight;
+        int cropH = w * rc.bottom / rc.right;
+        if (cropH > h) cropH = h;
+        int top = (h - cropH) / 2;
+        gl.glBindFramebuffer(kGlReadFramebuffer, VrBridgeFramebuffer(slot));
+        gl.glBindFramebuffer(kGlDrawFramebuffer, 0);
+        gl.glBlitFramebuffer(0, top + cropH, w, top, 0, 0, rc.right, rc.bottom, kGlColorBufferBit, kGlLinear);
+    }
+    if (g_sim) {
+        static int images = 0, quarter = 0;
+        if (++images % 200 < 2) {
+            char name[40];
+            sprintf_s(name, "vr_sim_%s_%d.bmp", slot == 0 ? "left" : "right", quarter * 90);
+            SaveEye(gl, slot, name);
+            if (g_eye != kLeft) {
+                quarter = (quarter + 1) % 4;
+                float yaw = (float)quarter * 1.570796f;
+                const float head[3][4] = {{cosf(yaw), 0, -sinf(yaw), 0}, {0, 1, 0, 0}, {sinf(yaw), 0, cosf(yaw), 0}};
+                g_head = VrFromPose(head);
+            }
+        }
+    }
+    if (scissor) gl.glEnable(kGlScissorTest);
+    gl.glBindFramebuffer(kGlReadFramebuffer, (unsigned int)prevRead);
+    gl.glBindFramebuffer(kGlDrawFramebuffer, (unsigned int)prevDraw);
+
+    bool unlocked = VrBridgeUnlock();
+    if (g_holdSwap || !unlocked) {
+        return;
+    }
+    if (g_sim) {
+        static ULONGLONG since = 0;
+        static int count = 0;
+        ++count;
+        ULONGLONG t = GetTickCount64();
+        if (t - since >= 1000) {
+            printf("[opengl32_enh_cpp] vr: sim: %d fps (world %d)\n",
+                   since ? (int)(count * 1000 / (t - since)) : 0, (int)g_worldSeen);
+            since = t;
+            count = 0;
+        }
+        return;
+    }
+    vr::EVRCompositorError err[2] = {};
+    for (int eye = 0; eye < 2; ++eye) {
+        vr::Texture_t tex = {VrBridgeTexture(g_eye == kBoth ? 0 : eye), vr::TextureType_DirectX, vr::ColorSpace_Gamma};
+        vr::VRTextureBounds_t part = {0.0f, 0.0f, 1.0f, 1.0f};
+        if (g_eye == kBoth) {
+            const VrTangents &e = g_eyeTan[eye], &b = g_bothTan;
+            float w = b.right - b.left, h = b.up - b.down;
+            part = {(e.left - b.left) / w, (b.up - e.up) / h, (e.right - b.left) / w, (b.up - e.down) / h};
+        }
+        err[eye] = vr::VRCompositor()->Submit((vr::EVREye)eye, &tex, &part);
+    }
+    static ULONGLONG lastLog = 0;
+    static int frames = 0;
+    ++frames;
+    ULONGLONG now = GetTickCount64();
+    if (now - lastLog >= 1000) {
+        unsigned char c[4] = {};
+        VrBridgeReadPixel(0, (int)g_texWidth / 2, (int)g_texHeight / 2, c);
+        printf("[opengl32_enh_cpp] vr: full view %d fps | %s, world %s | centre pixel %d,%d,%d | "
+               "submit L%d R%d | SteamVR showing us: %s\n",
+               lastLog ? (int)(frames * 1000 / (now - lastLog)) : 0, g_eye == kBoth ? "single" : "stereo",
+               g_worldSeen ? "yes" : "no", c[0], c[1], c[2], (int)err[0], (int)err[1],
+               vr::VRCompositor()->CanRenderScene() ? "yes" : "NO");
+        lastLog = now;
+        frames = 0;
+    }
+}
+
 }  // namespace
+
+void VrNoteDrawBuffer(unsigned int mode) {
+    if (g_viewFrame) {
+        g_eye = mode == 0x0402 ? kLeft : mode == 0x0403 ? kRight : kBoth;
+    }
+}
+
+void VrNoteViewport(int x, int y, int width, int height) {
+    g_viewport[0] = x;
+    g_viewport[1] = y;
+    g_viewport[2] = width;
+    g_viewport[3] = height;
+}
+
+void VrOverrideRect(int& x, int& y, int& width, int& height) {
+    if (Drawing()) {
+        x = y = 0;
+        GetRenderTargetSize(width, height);
+    }
+}
+
+void VrOverrideFrustum(double& left, double& right, double& bottom, double& top, double zNear) {
+    if (!Drawing()) {
+        return;
+    }
+    if (!IsWorldViewport()) {
+        ApplyPanel();
+        return;
+    }
+    // The HUD and mouse cursor go on a panel matching what the game believes its view is, so the
+    // cursor is over what it points at. A letterboxed world is less tall than that panel.
+    int w = 0, h = 0;
+    GameScreen(w, h);
+    g_panelTanX = (float)(right / zNear);
+    g_panelTanY = (float)(top / zNear) * (float)h / (float)g_viewport[3];
+    g_worldSeen = true;
+    const VrTangents& t = ViewTangents();
+    left = t.left * zNear;
+    right = t.right * zNear;
+    bottom = t.down * zNear;
+    top = t.up * zNear;
+    g_awaitModelview = true;
+    VrGameDisableCulling();
+}
+
+void VrOverrideOrtho() {
+    if (Drawing()) {
+        if (!g_worldSeen) {
+            g_panelTanX = 0.75f;
+            g_panelTanY = 0.5625f;
+        }
+        ApplyPanel();
+    }
+}
+
+void VrAfterLoadIdentity() {
+    if (!g_awaitModelview) {
+        return;
+    }
+    int mode = 0;
+    GetGlComputeApi().glGetIntegerv(0x0BA0, &mode);  // GL_MATRIX_MODE
+    if (mode != 0x1700) {                            // GL_MODELVIEW
+        return;
+    }
+    g_awaitModelview = false;
+    PfnMatrix mult = RealMultMatrix();
+    if (Drawing() && mult != nullptr) {
+        // First in the chain, so it moves the eye within the game's camera; everything the game
+        // multiplies on, or reads back, then includes it.
+        mult(VrEyeView(g_anchor, g_head, g_eyeToHead[g_eye], GetAnaxConfig().vrWorldScale).m);
+    }
+}
+
+void VrBeforeEffects() {
+    if (!Drawing()) {
+        return;
+    }
+    const GlComputeApi& gl = GetGlComputeApi();
+    int prevRead = 0, prevDraw = 0, prevTex = 0;
+    gl.glGetIntegerv(kGlReadFramebufferBinding, &prevRead);
+    gl.glGetIntegerv(kGlDrawFramebufferBinding, &prevDraw);
+    gl.glGetIntegerv(kGlTextureBinding2D, &prevTex);
+    bool ready = VrBridgeEnsure(gl, g_adapterLuid, (int)g_texWidth, (int)g_texHeight) && VrBridgeLock();
+    gl.glBindFramebuffer(kGlReadFramebuffer, (unsigned int)prevRead);
+    gl.glBindFramebuffer(kGlDrawFramebuffer, (unsigned int)prevDraw);
+    gl.glBindTexture(kGlTexture2D, (unsigned int)prevTex);
+    if (ready) {
+        SetPresentCapture(VrBridgeFramebuffer(g_eye == kRight ? 1 : 0), (int)g_texWidth, (int)g_texHeight);
+    } else {
+        g_viewFrame = false;
+    }
+}
+
+bool VrHoldSwap() {
+    bool hold = g_holdSwap;
+    g_holdSwap = false;
+    return hold;
+}
+
+void VrBeginFrame() {
+    g_viewFrame = g_fullView && g_state == State::Running && IsSupersampleActive();
+    g_eye = kBoth;
+    g_worldSeen = false;
+    g_awaitModelview = false;
+    if (!g_viewFrame) {
+        return;
+    }
+    // The game never clears colour: normally its world covers every pixel, but not one drawn
+    // this much wider, or a menu.
+    const GlComputeApi& gl = GetGlComputeApi();
+    bool scissor = gl.glIsEnabled(kGlScissorTest) != 0;
+    if (scissor) gl.glDisable(kGlScissorTest);
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    gl.glClearBufferfv(kGlColor, 0, black);
+    if (scissor) gl.glEnable(kGlScissorTest);
+}
 
 void VrPresentFrame(void* hdc) {
     const AnaxConfig& config = GetAnaxConfig();
@@ -626,9 +1044,27 @@ void VrPresentFrame(void* hdc) {
     if (!gl.loaded) {
         return;
     }
-    SubmitEyes(gl, hdc);
-    TrackDiagnostics();
-    UpdatePosesAndInput(hdc);
+    if (g_fullView) {
+        SetPresentCapture(0, 0, 0);
+        VrGameEnableStereo();
+        // The target must hold the game's own resolution, which menus and mode changes vary.
+        int w = 0, h = 0;
+        GetReferenceViewport(w, h);
+        AnaxConfig& size = GetMutableAnaxConfig();
+        size.renderWidth = w > g_baseWidth ? w : g_baseWidth;
+        size.renderHeight = h > g_baseHeight ? h : g_baseHeight;
+        bool ours = g_viewFrame;
+        if (ours) {
+            FinishView(gl, hdc);
+        }
+        if (!g_sim && (!ours || g_eye != kLeft)) {
+            UpdatePosesAndInput(hdc);
+        }
+    } else {
+        SubmitEyes(gl, hdc);
+        TrackDiagnostics();
+        UpdatePosesAndInput(hdc);
+    }
 
     ++g_frames;
     if ((g_frames % 900) == 1) {

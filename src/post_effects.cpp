@@ -679,6 +679,18 @@ void FitPresentRect(int contentWidth, int contentHeight, int windowWidth, int wi
     }
 }
 
+namespace {
+unsigned int g_captureFbo = 0;
+int g_captureWidth = 0;
+int g_captureHeight = 0;
+}  // namespace
+
+void SetPresentCapture(unsigned int fbo, int width, int height) {
+    g_captureFbo = fbo;
+    g_captureWidth = width;
+    g_captureHeight = height;
+}
+
 void ApplySelectedEffect(void* hdc) {
     // Idempotent, and cheap after the first call. Also covers the case where a game somehow
     // reaches a swap without ApplyWindowSizeOverride having run first.
@@ -1661,6 +1673,9 @@ void ApplySelectedEffect(void* hdc) {
     // Without this, the SHIPPED effect= line - which ends '... dither, gamma', both
     // display-space stages - would have gone straight back into the bug this feature fixes.
     int steps = ResolveHalvingSteps(curWidth, curHeight, presentWidth, presentHeight);
+    if (g_captureFbo != 0) {
+        steps = 0;  // the capture wants every pixel; the window is only a mirror of it
+    }
     if (config.srgbCorrect && steps > 0 && space == ColorSpace::Display) {
         if (ApplySrgbDecode(pair[cur], pair[1 - cur], curWidth, curHeight)) {
             cur = 1 - cur;
@@ -1700,6 +1715,11 @@ void ApplySelectedEffect(void* hdc) {
 
     gl.glBindFramebuffer(GL_FRAMEBUFFER, g_pipeline.presentFbo);
     gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pair[cur], 0);
+    if (g_captureFbo != 0) {
+        gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_captureFbo);
+        gl.glBlitFramebuffer(0, 0, curWidth, curHeight, 0, g_captureHeight, g_captureWidth, 0,
+                             GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    }
     gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     // With supersampling armed the finished image is larger than the window, and THIS BLIT IS
     // THE RESOLVE - the linear shrink is what turns the extra samples into antialiasing. Without

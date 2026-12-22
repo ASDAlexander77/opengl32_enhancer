@@ -57,6 +57,11 @@ bool StageIsSkippedWhenDepthUnavailable(EffectKind stage);
 // chain. Same-file reasoning as StageNeedsDepth: one consumer, post_effects.cpp.
 bool AnyUpscaleStageListed(const AnaxConfig& config);
 
+// For the full VR view: while set, ApplySelectedEffect() also copies the finished image, at its
+// full resolution rather than the window's, into `fbo` - upside down, as vr_bridge.h wants it.
+// 0 clears it. Returns nothing: a frame the chain skips just leaves `fbo` as it was.
+void SetPresentCapture(unsigned int fbo, int width, int height);
+
 // The colour space a value in the pipeline is currently in.
 //
 // `Linear` is light: the quantity that may legitimately be averaged, blurred, thresholded or

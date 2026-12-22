@@ -14,7 +14,8 @@ constexpr unsigned int kGlTexture2D = 0x0DE1;
 constexpr unsigned int kGlFramebuffer = 0x8D40;
 constexpr unsigned int kGlColorAttachment0 = 0x8CE0;
 constexpr unsigned int kGlFramebufferComplete = 0x8CD5;
-constexpr unsigned int kAccessWriteDiscard = 0x0002;
+// Not write-discard: the full VR view fills one eye per lock and must keep the other.
+constexpr unsigned int kAccessReadWrite = 0x0001;
 
 typedef HANDLE(WINAPI* PfnOpenDevice)(void* dxDevice);
 typedef HANDLE(WINAPI* PfnRegisterObject)(HANDLE device, void* dxObject, unsigned int name,
@@ -141,7 +142,7 @@ bool CreateBridge(const GlComputeApi& gl, uint64_t luid, int width, int height) 
         }
         g_bridge.interopTex[eye] = g_api.registerObject(g_bridge.interopDevice, g_bridge.tex[eye],
                                                         g_bridge.glTex[eye], kGlTexture2D,
-                                                        kAccessWriteDiscard);
+                                                        kAccessReadWrite);
         if (g_bridge.interopTex[eye] == nullptr) {
             return Fail("wglDXRegisterObjectNV", GetLastError());
         }

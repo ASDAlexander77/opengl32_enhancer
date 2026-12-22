@@ -1206,6 +1206,7 @@ extern "C" __declspec(dllexport) void __stdcall glDrawBuffer(GLenum mode) {
             printf("[opengl32_enh_cpp]   glDrawBuffer: resolved OK\n");
         }
     }
+    VrNoteDrawBuffer(mode);
     mode = TranslateGameColorBuffer(mode);
     __proc_glDrawBuffer(mode);
 }
@@ -1695,6 +1696,7 @@ extern "C" __declspec(dllexport) void __stdcall glFrustum(GLdouble left, GLdoubl
     }
     // Widened before the jitter and the capture, so both see the projection actually used.
     WidenFrustumForWidescreen(left, right);
+    VrOverrideFrustum(left, right, bottom, top, zNear);
     ApplyTaaJitterToFrustumFromCurrentViewport(left, right, bottom, top);
     CaptureProjectionFrustum(left, right, bottom, top, zNear, zFar);
     NotifyWorldProjection();
@@ -2678,6 +2680,7 @@ extern "C" __declspec(dllexport) void __stdcall glLoadIdentity(void) {
     }
     NotifyMatrixEdited();
     __proc_glLoadIdentity();
+    VrAfterLoadIdentity();
 }
 
 typedef void (__stdcall *__pfn_glLoadMatrixd)(void*);
@@ -3198,6 +3201,7 @@ extern "C" __declspec(dllexport) void __stdcall glOrtho(GLdouble left, GLdouble 
     NotifyTwoDPassBegan();
     NotifyMipmapTwoDPass();
     WidenOrthoForWidescreen(left, right);
+    VrOverrideOrtho();
     __proc_glOrtho(left, right, bottom, top, zNear, zFar);
 }
 
@@ -4198,6 +4202,7 @@ extern "C" __declspec(dllexport) void __stdcall glScissor(GLint x, GLint y, GLsi
         }
     }
     ScaleGameRect(x, y, width, height);
+    VrOverrideRect(x, y, width, height);
     __proc_glScissor(x, y, width, height);
 }
 
@@ -5619,7 +5624,9 @@ extern "C" __declspec(dllexport) void __stdcall glViewport(GLint x, GLint y, GLs
         }
     }
     NotifyGameViewport(x, y, width, height);
+    VrNoteViewport(x, y, width, height);
     ScaleGameRect(x, y, width, height);
+    VrOverrideRect(x, y, width, height);
     __proc_glViewport(x, y, width, height);
 }
 
@@ -6006,6 +6013,7 @@ extern "C" __declspec(dllexport) BOOL __stdcall wglSwapBuffers(void* p0) {
         }
     }
     FinalizeCameraForFrame();
+    VrBeforeEffects();
     ApplySelectedEffect(p0);
     VrPresentFrame(p0);
     AdvanceCameraHistory();
@@ -6020,9 +6028,10 @@ extern "C" __declspec(dllexport) BOOL __stdcall wglSwapBuffers(void* p0) {
     }
     ArmSupersampleForFrame(EnsureRenderTarget());
     PerfFrameEnd(p0);
-    BOOL __swapResult = __proc_wglSwapBuffers(p0);
+    BOOL __swapResult = VrHoldSwap() ? 1 : __proc_wglSwapBuffers(p0);
     BindRenderTarget();
     ClearRenderTargetForWidescreen();
+    VrBeginFrame();
     PerfFrameBegin();
     return __swapResult;
 }

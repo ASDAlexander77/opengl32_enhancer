@@ -279,6 +279,8 @@ def emit_cpp(funcs):
             # stage could read it, and the history rotation afterwards so a stage reading
             # during the chain sees a stable current/previous pair.
             lines.append("    FinalizeCameraForFrame();")
+            # See vr_mode.h: makes the chain also deliver its image to the headset.
+            lines.append("    VrBeforeEffects();")
             lines.append(f"    ApplySelectedEffect({params_call});")
             # See vr_mode.h: mirrors the finished frame (effects applied) into SteamVR and
             # feeds head/controller input back to the game. A no-op unless vr=1.
@@ -316,6 +318,8 @@ def emit_cpp(funcs):
             # these same four variables, now jittered - both work from the value GL is actually
             # given.
             params_first4 = ", ".join(pname for pname, _ in args[:4])
+            # See vr_mode.h: the headset's view replaces the game's, so everything after sees it.
+            lines.append(f"    VrOverrideFrustum({params_first4}, {args[4][0]});")
             lines.append(f"    ApplyTaaJitterToFrustumFromCurrentViewport({params_first4});")
             # See projection_capture.h: records the frustum GL is actually given - which is not
             # always what the game itself asked for, since the jitter call above may have shifted
@@ -339,6 +343,7 @@ def emit_cpp(funcs):
             lines.append("    NotifyTwoDProjection();")
             lines.append("    NotifyTwoDPassBegan();")
             lines.append("    NotifyMipmapTwoDPass();")
+            lines.append("    VrOverrideOrtho();")
         if name == "glMatrixMode":
             lines.append(f"    NotifyMatrixMode({params_call});")
         if name == "glPushMatrix":
@@ -367,15 +372,20 @@ def emit_cpp(funcs):
         if name == "glViewport":
             lines.append("    NotifyGameViewport(%s, %s, %s, %s);"
                          % (args[0][0], args[1][0], args[2][0], args[3][0]))
+            lines.append(f"    VrNoteViewport({params_call});")
             lines.append("    ScaleGameRect(%s, %s, %s, %s);"
                          % (args[0][0], args[1][0], args[2][0], args[3][0]))
+            lines.append(f"    VrOverrideRect({params_call});")
         # See render_target.h: window-system buffer names are invalid while the game draws into
         # the supersampling framebuffer object.
         if name in ("glDrawBuffer", "glReadBuffer"):
+            if name == "glDrawBuffer":
+                lines.append(f"    VrNoteDrawBuffer({params_call});")
             lines.append("    %s = TranslateGameColorBuffer(%s);" % (args[0][0], args[0][0]))
         if name == "glScissor":
             lines.append("    ScaleGameRect(%s, %s, %s, %s);"
                          % (args[0][0], args[1][0], args[2][0], args[3][0]))
+            lines.append(f"    VrOverrideRect({params_call});")
         # The draw path. glBegin covers immediate mode, which is what an id Tech 2-era engine
         # actually uses; the two array entry points are here so a modern caller is covered too.
         if name in ("glBegin", "glDrawArrays", "glDrawElements"):
@@ -399,8 +409,9 @@ def emit_cpp(funcs):
             # See render_target.h: BindRenderTarget() must run after the real SwapBuffers
             # returns, not before it, so this can't fall through to the generic passthrough
             # below - it needs the real call's result held long enough to bind afterward.
-            lines.append(f"    BOOL __swapResult = {cache_var}({params_call});")
+            lines.append(f"    BOOL __swapResult = VrHoldSwap() ? 1 : {cache_var}({params_call});")
             lines.append("    BindRenderTarget();")
+            lines.append("    VrBeginFrame();")
             lines.append("    PerfFrameBegin();")
             lines.append("    return __swapResult;")
         elif name == "glTexSubImage2D":
@@ -411,6 +422,8 @@ def emit_cpp(funcs):
                          % (args[0][0], args[1][0]))
         elif ret == "void":
             lines.append(f"    {cache_var}({params_call});")
+            if name == "glLoadIdentity":
+                lines.append("    VrAfterLoadIdentity();")
         else:
             lines.append(f"    return {cache_var}({params_call});")
         lines.append("}")

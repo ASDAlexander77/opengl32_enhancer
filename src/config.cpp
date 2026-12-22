@@ -602,6 +602,14 @@ AnaxConfig ParseConfigFile(const char* path) {
             config.debugStats = ParseBool(value, config.debugStats, "debugStats");
         } else if (strcmp(key, "vr") == 0) {
             config.vr = ParseBool(value, config.vr, "vr");
+        } else if (strcmp(key, "vrFullView") == 0) {
+            config.vrFullView = ParseBool(value, config.vrFullView, "vrFullView");
+        } else if (strcmp(key, "vrWorldScale") == 0) {
+            config.vrWorldScale = ParseClampedFloat(value, 4.0f, 200.0f, config.vrWorldScale, "vrWorldScale");
+        } else if (strcmp(key, "vrRenderScale") == 0) {
+            config.vrRenderScale = ParseClampedFloat(value, 0.3f, 2.0f, config.vrRenderScale, "vrRenderScale");
+        } else if (strcmp(key, "vrPointer") == 0) {
+            config.vrPointer = ParseClampedFloat(value, 0.0f, 10.0f, config.vrPointer, "vrPointer");
         } else if (strcmp(key, "vrHeadLook") == 0) {
             config.vrHeadLook = ParseBool(value, config.vrHeadLook, "vrHeadLook");
         } else if (strcmp(key, "vrDegreesPerCount") == 0) {
