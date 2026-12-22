@@ -270,8 +270,9 @@ struct AnaxConfig {
     // VR prototype (see vr_mode.h): mirrors the finished frame into SteamVR and turns
     // Quest/Index controller input into mouse look, keys and clicks. Off by default; when off, openvr_api.dll is never loaded.
     bool vr = false;
-    // Head rotation -> mouse look. Off by default: in play it was more distracting than helpful.
-    // While off, the right stick also looks up and down.
+    // Off: the game is on a screen fixed in the room and the right stick also looks up and down.
+    // On: the picture is attached to the head, and head rotation becomes mouse look. Off by
+    // default: in play it was more distracting than helpful. Read when VR starts.
     bool vrHeadLook = false;
     // Degrees the game turns per mouse count. Quake II engines: m_yaw (0.022) * sensitivity.
     // 0.1 was measured in Anachronox; vr_mode logs the measured value for other games.
@@ -285,8 +286,8 @@ struct AnaxConfig {
     bool vrHeadPitch = true;
     // Turning (and looking up/down) on the right stick, degrees per second at full deflection.
     float vrTurnSpeed = 120.0f;
-    // Angular size of the game image relative to its true field of view. 1 = correct scale
-    // (what head tracking assumes); larger fills more of the headset's view.
+    // Size of the fixed screen (1 = about 65 degrees wide). With vrHeadLook on: angular size
+    // relative to the game's true field of view, where 1 is what head tracking assumes.
     float vrZoom = 1.0f;
 
     // Runs small GL_RGBA/GL_UNSIGNED_BYTE texture uploads in place (same dimensions - no

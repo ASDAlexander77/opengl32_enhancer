@@ -12,6 +12,7 @@
 #include "projection_capture.h"
 #include "vr_bridge.h"
 #include "vr_mode.h"
+#include "vr_screen.h"
 
 namespace {
 
@@ -34,8 +35,23 @@ State g_state = State::Off;
 vr::IVRSystem* g_system = nullptr;
 
 uint64_t g_adapterLuid = 0;  // the GPU SteamVR renders on
-uint32_t g_eyeWidth = 0;
-uint32_t g_eyeHeight = 0;
+// Size of both bridge textures: per eye when the picture follows the head, or the screen's.
+uint32_t g_texWidth = 0;
+uint32_t g_texHeight = 0;
+
+// The room-fixed screen: a SteamVR overlay, which the compositor redraws at the headset's own
+// rate, so it stays put when the head moves however slowly the game runs. Invalid when the
+// picture is attached to the head instead (vrHeadLook=1, or the overlay could not be created).
+vr::VROverlayHandle_t g_overlay = vr::k_ulOverlayHandleInvalid;
+constexpr uint32_t kScreenTexWidth = 2560;
+constexpr uint32_t kScreenTexHeight = 1440;
+constexpr float kScreenDistance = 2.5f;  // metres
+constexpr float kScreenWidth = 3.2f;     // metres at vrZoom=1: about 65 degrees wide
+
+bool g_screenPlaced = false;
+bool g_worn = false;
+bool g_recenterHeld = false;
+float g_recenterIn = -1.0f;  // seconds until a pending recentre; negative = none
 
 // Per-eye tangent extents from GetProjectionRaw, converted to "up is positive":
 // left < 0 < right, down < 0 < up.
@@ -122,6 +138,58 @@ void TrackDiagnostics() {
     g_diag = fresh;
 }
 
+void CreateScreen() {
+    vr::IVROverlay* overlay = vr::VROverlay();
+    vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
+    vr::EVROverlayError err = vr::VROverlayError_RequestFailed;
+    if (overlay != nullptr) {
+        err = overlay->CreateOverlay("opengl32_enhancer.screen", "Game screen", &handle);
+    }
+    if (err != vr::VROverlayError_None) {
+        printf("[opengl32_enh_cpp] vr: could not create the screen overlay (error %d), "
+               "attaching the picture to the head\n", (int)err);
+        return;
+    }
+    // The game's back buffer alpha is meaningless and often zero.
+    overlay->SetOverlayFlag(handle, vr::VROverlayFlags_IgnoreTextureAlpha, true);
+    overlay->SetOverlayWidthInMeters(handle, kScreenWidth * GetAnaxConfig().vrZoom);
+    g_overlay = handle;
+    g_texWidth = kScreenTexWidth;
+    g_texHeight = kScreenTexHeight;
+}
+
+// Puts the screen in front of the head when the headset is put on and when asked to.
+void UpdateScreen(const vr::TrackedDevicePose_t& hmd, float dt) {
+    vr::VRControllerState_t state = {};
+    bool worn = g_system->GetControllerState(vr::k_unTrackedDeviceIndex_Hmd, &state, sizeof(state)) &&
+                (state.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_ProximitySensor)) != 0;
+    if (worn && !g_worn) {
+        g_recenterIn = 1.0f;  // give the wearer a moment to settle
+    }
+    g_worn = worn;
+    bool due = false;
+    if (g_recenterIn >= 0.0f) {
+        g_recenterIn -= dt;
+        due = g_recenterIn < 0.0f;
+    }
+    if (!hmd.bPoseIsValid) {
+        if (due) {
+            g_recenterIn = 0.0f;  // retry once tracking is back
+        }
+        return;
+    }
+    if (g_screenPlaced && !due) {
+        return;
+    }
+    vr::HmdMatrix34_t screen;
+    VrScreenTransform(hmd.mDeviceToAbsoluteTracking.m, kScreenDistance, screen.m);
+    vr::EVROverlayError err = vr::VROverlay()->SetOverlayTransformAbsolute(
+        g_overlay, vr::VRCompositor()->GetTrackingSpace(), &screen);
+    printf("[opengl32_enh_cpp] vr: screen placed at %.2f %.2f %.2f (error %d)\n",
+           screen.m[0][3], screen.m[1][3], screen.m[2][3], (int)err);
+    g_screenPlaced = true;
+}
+
 bool InitVr() {
     // Probe before the first delay-loaded call: a missing DLL would otherwise raise a structured
     // exception from inside the game's SwapBuffers.
@@ -148,7 +216,7 @@ bool InitVr() {
         g_system = nullptr;
         return false;
     }
-    g_system->GetRecommendedRenderTargetSize(&g_eyeWidth, &g_eyeHeight);
+    g_system->GetRecommendedRenderTargetSize(&g_texWidth, &g_texHeight);
     for (int eye = 0; eye < 2; ++eye) {
         float l, r, t, b;
         g_system->GetProjectionRaw((vr::EVREye)eye, &l, &r, &t, &b);
@@ -158,7 +226,10 @@ bool InitVr() {
                eye, l, r, -b, -t,
                (atanf(r) - atanf(l)) * 57.2958f, (atanf(-t) - atanf(-b)) * 57.2958f);
     }
-    printf("[opengl32_enh_cpp] vr: SteamVR up, eye target %ux%u\n", g_eyeWidth, g_eyeHeight);
+    printf("[opengl32_enh_cpp] vr: SteamVR up, eye target %ux%u\n", g_texWidth, g_texHeight);
+    if (!GetAnaxConfig().vrHeadLook) {
+        CreateScreen();
+    }
     g_system->GetOutputDevice(&g_adapterLuid, vr::TextureType_DirectX);
     // Prime the compositor: Submit before the first WaitGetPoses is an error.
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
@@ -199,7 +270,7 @@ void SubmitEyes(const GlComputeApi& gl, void* hdc) {
     gl.glGetIntegerv(kGlTextureBinding2D, &prevTex);
     bool scissor = gl.glIsEnabled(kGlScissorTest) != 0;
 
-    bool ready = VrBridgeEnsure(gl, g_adapterLuid, (int)g_eyeWidth, (int)g_eyeHeight) && VrBridgeLock();
+    bool ready = VrBridgeEnsure(gl, g_adapterLuid, (int)g_texWidth, (int)g_texHeight) && VrBridgeLock();
     if (!ready) {
         gl.glBindFramebuffer(kGlReadFramebuffer, (unsigned int)prevRead);
         gl.glBindFramebuffer(kGlDrawFramebuffer, (unsigned int)prevDraw);
@@ -221,37 +292,62 @@ void SubmitEyes(const GlComputeApi& gl, void* hdc) {
         }
     }
 
-    const AnaxConfig& config = GetAnaxConfig();
-    EyeTangents game;
-    GameTangents(winW, winH, game);
-    float zoom = config.vrZoom;
-
-    for (int eye = 0; eye < 2; ++eye) {
-        const EyeTangents& e = g_eyeTan[eye];
-        auto px = [&](float t) { return (t - e.left) / (e.right - e.left) * (float)g_eyeWidth; };
-        auto py = [&](float t) { return (t - e.down) / (e.up - e.down) * (float)g_eyeHeight; };
-
-        gl.glBindFramebuffer(kGlDrawFramebuffer, VrBridgeFramebuffer(eye));
-        const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    if (g_overlay != vr::k_ulOverlayHandleInvalid) {
+        // Texture 0 is the screen, stretched to fill it (SetOverlayTexelAspect undoes that);
+        // texture 1 is the empty black room behind it, for both eyes.
+        gl.glBindFramebuffer(kGlDrawFramebuffer, VrBridgeFramebuffer(1));
         gl.glClearBufferfv(kGlColor, 0, black);
-
+        gl.glBindFramebuffer(kGlDrawFramebuffer, VrBridgeFramebuffer(0));
         gl.glBindFramebuffer(kGlReadFramebuffer, 0);
         gl.glReadBuffer(kGlBack);
-        // Out-of-range destination coordinates are fine: the blit clips and rescales the source
-        // to match, which is exactly "the game is wider than the lens".
         // Upside down on purpose: row 0 of a D3D texture is the top.
-        int h = (int)g_eyeHeight;
-        gl.glBlitFramebuffer(0, 0, winW, winH,
-                             (int)lroundf(px(game.left * zoom)), h - (int)lroundf(py(game.down * zoom)),
-                             (int)lroundf(px(game.right * zoom)), h - (int)lroundf(py(game.up * zoom)),
+        gl.glBlitFramebuffer(0, 0, winW, winH, 0, (int)g_texHeight, (int)g_texWidth, 0,
                              kGlColorBufferBit, kGlLinear);
+    } else {
+        const AnaxConfig& config = GetAnaxConfig();
+        EyeTangents game;
+        GameTangents(winW, winH, game);
+        float zoom = config.vrZoom;
+
+        for (int eye = 0; eye < 2; ++eye) {
+            const EyeTangents& e = g_eyeTan[eye];
+            auto px = [&](float t) { return (t - e.left) / (e.right - e.left) * (float)g_texWidth; };
+            auto py = [&](float t) { return (t - e.down) / (e.up - e.down) * (float)g_texHeight; };
+
+            gl.glBindFramebuffer(kGlDrawFramebuffer, VrBridgeFramebuffer(eye));
+            gl.glClearBufferfv(kGlColor, 0, black);
+
+            gl.glBindFramebuffer(kGlReadFramebuffer, 0);
+            gl.glReadBuffer(kGlBack);
+            // Out-of-range destination coordinates are fine: the blit clips and rescales the source
+            // to match, which is exactly "the game is wider than the lens".
+            // Upside down on purpose: row 0 of a D3D texture is the top.
+            int h = (int)g_texHeight;
+            gl.glBlitFramebuffer(0, 0, winW, winH,
+                                 (int)lroundf(px(game.left * zoom)), h - (int)lroundf(py(game.down * zoom)),
+                                 (int)lroundf(px(game.right * zoom)), h - (int)lroundf(py(game.up * zoom)),
+                                 kGlColorBufferBit, kGlLinear);
+        }
     }
     unsigned int glError = check ? gl.glGetError() : 0;
     bool unlocked = VrBridgeUnlock();
 
     vr::EVRCompositorError err[2] = {};
+    vr::EVROverlayError overlayErr = vr::VROverlayError_None;
+    bool fixed = g_overlay != vr::k_ulOverlayHandleInvalid;
+    if (unlocked && fixed) {
+        vr::Texture_t tex = {VrBridgeTexture(0), vr::TextureType_DirectX, vr::ColorSpace_Gamma};
+        overlayErr = vr::VROverlay()->SetOverlayTexture(g_overlay, &tex);
+        vr::VROverlay()->SetOverlayTexelAspect(
+            g_overlay, ((float)winW / (float)winH) / ((float)g_texWidth / (float)g_texHeight));
+        // Not before it has a place: it would flash up at the room's origin.
+        if (g_screenPlaced && !vr::VROverlay()->IsOverlayVisible(g_overlay)) {
+            vr::VROverlay()->ShowOverlay(g_overlay);
+        }
+    }
     for (int eye = 0; unlocked && eye < 2; ++eye) {
-        vr::Texture_t tex = {VrBridgeTexture(eye), vr::TextureType_DirectX, vr::ColorSpace_Gamma};
+        vr::Texture_t tex = {VrBridgeTexture(fixed ? 1 : eye), vr::TextureType_DirectX, vr::ColorSpace_Gamma};
         err[eye] = vr::VRCompositor()->Submit((vr::EVREye)eye, &tex);
     }
     if (check) {
@@ -259,14 +355,14 @@ void SubmitEyes(const GlComputeApi& gl, void* hdc) {
         int brightest = 0;
         for (int i = 1; i <= 3; ++i) {
             unsigned char c[4] = {};
-            VrBridgeReadPixel(0, (int)g_eyeWidth * i / 4, (int)g_eyeHeight / 2, c);
+            VrBridgeReadPixel(0, (int)g_texWidth * i / 4, (int)g_texHeight / 2, c);
             for (int k = 0; k < 3; ++k) {
                 if (c[k] > brightest) brightest = c[k];
             }
         }
-        printf("[opengl32_enh_cpp] vr: image brightness %d/255 | unlock %s | submit L%d R%d | GL 0x%x | "
+        printf("[opengl32_enh_cpp] vr: image brightness %d/255 | unlock %s | submit L%d R%d screen %d | GL 0x%x | "
                "SteamVR showing us: %s (focus pid %u, ours %lu)\n",
-               brightest, unlocked ? "ok" : "FAILED", (int)err[0], (int)err[1], glError,
+               brightest, unlocked ? "ok" : "FAILED", (int)err[0], (int)err[1], (int)overlayErr, glError,
                vr::VRCompositor()->CanRenderScene() ? "yes" : "NO",
                vr::VRCompositor()->GetCurrentSceneFocusProcess(), GetCurrentProcessId());
     }
@@ -381,6 +477,13 @@ void PollControllers(float dt, float& turnDegrees, float& lookDegrees) {
     static const Binding kLTrig = {1u << 10, 'E', false};
     static const Binding kLGrip = {1u << 11, VK_SHIFT, false};
 
+    // Right stick click: bring the screen back in front.
+    bool recenter = haveRight && btn(right, vr::k_EButton_SteamVR_Touchpad);
+    if (recenter && !g_recenterHeld) {
+        g_recenterIn = 0.0f;
+    }
+    g_recenterHeld = recenter;
+
     ApplyBinding(kForward, StickDir(ly, kForward.bit, true));
     ApplyBinding(kBack, StickDir(ly, kBack.bit, false));
     ApplyBinding(kLeft, StickDir(lx, kLeft.bit, false));
@@ -459,6 +562,10 @@ void UpdatePosesAndInput(void* hdc) {
     g_lastTick = now;
     if (dt > 0.1f) {
         dt = 0.1f;  // a hitch (loading) must not turn into a huge spin
+    }
+
+    if (g_overlay != vr::k_ulOverlayHandleInvalid) {
+        UpdateScreen(poses[vr::k_unTrackedDeviceIndex_Hmd], dt);
     }
 
     // Input goes only to the game: if it isn't the foreground window, drop any held keys and

@@ -115,6 +115,9 @@ add_executable(taa_jitter_test src/taa_jitter_test.cpp src/taa_jitter.cpp src/co
 # touches the driver - see projection_capture_test.cpp.
 add_executable(projection_capture_test src/projection_capture_test.cpp src/projection_capture.cpp)
 
+# Where the room-fixed VR screen is placed - pure math, see vr_screen_test.cpp.
+add_executable(vr_screen_test src/vr_screen_test.cpp)
+
 # Pure CPU: the lazy-generation decision rule from texture_mipmap.h - which textures are
 # candidates, and the world-pass-only gate that keeps HUD artwork out - with no GL context.
 # See texture_mipmap_test.cpp.
@@ -497,6 +500,7 @@ foreach(test_target
     debug_log_test
     taa_jitter_test
     projection_capture_test
+    vr_screen_test
     texture_mipmap_test
     render_target_test)
     add_test(NAME ${test_target} COMMAND ${test_target}

@@ -5,13 +5,12 @@
 //
 // What it does, all from the wglSwapBuffers hook, after the effect chain has produced the
 // finished frame:
-//   - Display: copies the back buffer into an eye-sized texture, placed at the angular size the
-//     game's own glFrustum covers (so 1 degree in the game is 1 degree in the headset), and
-//     submits the SAME image to both eyes. Mono: it reads as a flat view at infinity. The
-//     desktop window keeps getting the frame too.
-//   - Head look (vrHeadLook, off by default): the headset's yaw/pitch change since the last frame is fed to the game as mouse
-//     movement, so the game's own camera, aim and cursor follow the head without touching the
-//     engine. Latency is one game frame plus whatever the game's mouse handling adds.
+//   - Display: copies the back buffer onto a flat screen fixed in the room (a SteamVR overlay),
+//     placed ahead of the viewer when the headset is put on and on a right stick click. Behind
+//     it is black. The desktop window keeps getting the frame too.
+//   - Head look (vrHeadLook=1, off by default): instead of the screen, the picture is attached to
+//     the head at the angular size the game's own glFrustum covers, and head rotation is fed to
+//     the game as mouse movement, so its camera, aim and cursor follow without engine changes.
 //   - Controllers (SteamVR legacy input): left stick -> W/A/S/D, right stick -> smooth turn
 //     and, unless head look is on, look up/down,
 //     right trigger -> left click, right grip -> right click, A -> Space, B -> Escape,
