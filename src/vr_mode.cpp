@@ -933,7 +933,9 @@ void FinishView(const GlComputeApi& gl, void* hdc) {
 void VrNoteDrawBuffer(unsigned int mode) {
     if (g_viewFrame) {
         g_eye = mode == 0x0402 ? kLeft : mode == 0x0403 ? kRight : kBoth;
-        VrGameKeepInterface(g_eye == kLeft);
+        VrGameBeginImage(g_eye == kLeft    ? VrGameImage::FirstEye
+                         : g_eye == kRight ? VrGameImage::SecondEye
+                                           : VrGameImage::Single);
     }
 }
 

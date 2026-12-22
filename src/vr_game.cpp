@@ -16,6 +16,11 @@ constexpr uintptr_t kSeparationCvar = 0x01099E7C;  // cvar_t* cl_stereo_separati
 constexpr uintptr_t kLoopExit = 0x0042D429;        // jmp out of the per-eye loop
 constexpr uintptr_t kQueueClear = 0x0041DAA1;      // mov [interface queue length], 0
 constexpr uintptr_t kQueueLength = 0x004B02B4;
+// In V_RenderView, "je" over building the scene when there is no valid frame. As "nop; jmp", with
+// the same length and target, it always skips.
+constexpr uintptr_t kSceneGate = 0x00433A59;
+constexpr uint16_t kSceneBuild = 0x840F, kSceneReuse = 0xE990;
+constexpr uintptr_t kSceneFrameTime = 0x0100E0E0;  // the scene's elapsed seconds
 constexpr uintptr_t kCursorX = 0x010E76CC;         // int, 0..639; y follows, 0..479
 constexpr uintptr_t kRefStereoEnabled = 0x100D962C;
 constexpr uintptr_t kRefFrustum = 0x100D9200;      // cplane_t[4]
@@ -49,12 +54,20 @@ bool ExeMatches() {
         !Matches(base, kLoopExit + 2, nextEye, sizeof(nextEye))) {
         return false;
     }
-    // Either the queue's address or ours is in the middle, see VrGameKeepInterface.
+    // Either the queue's address or ours is in the middle, see VrGameBeginImage.
     const unsigned char clear[] = {0xC7, 0x05}, zero[] = {0, 0, 0, 0, 0x8B, 0xE5};
     // Where the game's own mouse code adds to the cursor.
     const unsigned char cursor[] = {0xA1, 0xCC, 0x76, 0x0E, 0x01, 0x03, 0x45, 0xF0};
     if (!Matches(base, kQueueClear, clear, sizeof(clear)) || !Matches(base, kQueueClear + 6, zero, sizeof(zero)) ||
         !Matches(base, 0x00441BDA, cursor, sizeof(cursor)) || !InImage(base, kCursorX, 8)) {
+        return false;
+    }
+    const unsigned char valid[] = {0x83, 0x3D, 0x8C, 0xD1, 0x00, 0x01, 0x00}, target[] = {0xAD, 0x03, 0x00, 0x00};
+    // "if (paused) elapsed = 0", just before the scene is drawn.
+    const unsigned char elapsed[] = {0xC7, 0x05, 0xE0, 0xE0, 0x00, 0x01, 0, 0, 0, 0};
+    uint16_t gate = *(const uint16_t*)kSceneGate;
+    if (!Matches(base, kSceneGate - 7, valid, sizeof(valid)) || !Matches(base, kSceneGate + 2, target, sizeof(target)) ||
+        !Matches(base, 0x00433F48, elapsed, sizeof(elapsed)) || (gate != kSceneBuild && gate != kSceneReuse)) {
         return false;
     }
     const unsigned char* jump = (const unsigned char*)kLoopExit;
@@ -107,18 +120,32 @@ void VrGameEnableStereo() {
     *(int*)(kRefStereoEnabled + delta) = 1;
 }
 
-void VrGameKeepInterface(bool keep) {
-    static int ignored;
-    static bool writable = false;
-    uint32_t* target = (uint32_t*)(kQueueClear + 2);
-    uint32_t want = keep ? (uint32_t)(uintptr_t)&ignored : (uint32_t)kQueueLength;
+namespace {
+// Changes code between images, on the only thread that runs it.
+template <typename T>
+void Patch(uintptr_t address, T want, bool& writable) {
+    T* code = (T*)address;
     DWORD old;
-    if (!writable && !(writable = VirtualProtect(target, 4, PAGE_EXECUTE_READWRITE, &old) != 0)) {
+    if (!writable && !(writable = VirtualProtect(code, sizeof(T), PAGE_EXECUTE_READWRITE, &old) != 0)) {
         return;
     }
-    if (*target != want) {
-        *target = want;
-        FlushInstructionCache(GetCurrentProcess(), target, 4);
+    if (*code != want) {
+        *code = want;
+        FlushInstructionCache(GetCurrentProcess(), code, sizeof(T));
+    }
+}
+}  // namespace
+
+void VrGameBeginImage(VrGameImage image) {
+    static int ignored;
+    static bool queueWritable = false, sceneWritable = false;
+    Patch<uint32_t>(kQueueClear + 2,
+                    image == VrGameImage::FirstEye ? (uint32_t)(uintptr_t)&ignored : (uint32_t)kQueueLength,
+                    queueWritable);
+    bool second = image == VrGameImage::SecondEye;
+    Patch<uint16_t>(kSceneGate, second ? kSceneReuse : kSceneBuild, sceneWritable);
+    if (second && sceneWritable) {
+        *(float*)kSceneFrameTime = 0.0f;
     }
 }
 
