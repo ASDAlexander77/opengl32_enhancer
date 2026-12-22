@@ -68,6 +68,7 @@ EyeTangents g_eyeTan[2] = {};
 // g_viewFrame: the image being drawn now is one of ours - latched when it starts, since the hooks
 // below and the swap at its end must agree. g_eye: which one, from the game's glDrawBuffer.
 bool g_fullView = false;
+bool g_gameKnown = false;  // VrGameSupported()
 bool g_viewFrame = false;
 enum Eye { kLeft = 0, kRight = 1, kBoth = 2 };  // kBoth: a single image, e.g. a loading screen
 int g_eye = kBoth;
@@ -88,7 +89,9 @@ constexpr float kPanelDistance = 3.0f;  // metres
 
 // OPENGL32_ENH_VR_SIM=1 in the environment runs the full view with a made-up headset and no
 // SteamVR, turns it a quarter turn every couple of seconds, and writes both eyes for each
-// direction to vr_sim_left/right_<degrees>.bmp. For development; it sends no input.
+// direction to vr_sim_left/right_<degrees><a|b>.bmp, with the cursor pushed up and left on every
+// first round (a) and down and right on every second (b). For development; it sends no mouse or
+// key input.
 bool g_sim = false;
 
 // Orientation change of a tracked device since the last call, degrees.
@@ -342,7 +345,8 @@ bool InitVr() {
                (atanf(r) - atanf(l)) * 57.2958f, (atanf(-t) - atanf(-b)) * 57.2958f);
     }
     printf("[opengl32_enh_cpp] vr: SteamVR up, eye target %ux%u\n", g_texWidth, g_texHeight);
-    if (GetAnaxConfig().vrFullView && VrGameSupported()) {
+    g_gameKnown = VrGameSupported();
+    if (GetAnaxConfig().vrFullView && g_gameKnown) {
         StartFullView();
     } else {
         if (GetAnaxConfig().vrFullView) {
@@ -683,6 +687,12 @@ float SmoothPointer(float& pending, float delta) {
     return out;
 }
 
+// Degrees to the game's cursor units: across the panel the cursor is on.
+void MoveCursor(float yaw, float pitch) {
+    float wide = 2.0f * atanf(g_panelTanX) * 57.2958f, high = 2.0f * atanf(g_panelTanY) * 57.2958f;
+    VrGameMoveCursor(yaw * 640.0f / wide, -pitch * 480.0f / high);
+}
+
 // Waits for the compositor's pacing, then turns this frame's head rotation and controller
 // state into input for the game's next frame.
 void UpdatePosesAndInput(void* hdc) {
@@ -729,8 +739,14 @@ void UpdatePosesAndInput(void* hdc) {
     if (config.vrPointer > 0.0f && hand < vr::k_unMaxTrackedDeviceCount) {
         float yaw, pitch;
         PoseDelta(g_pointerTurn, poses[hand], yaw, pitch);
-        turn += SmoothPointer(g_pointerYaw, yaw * config.vrPointer);
-        look += SmoothPointer(g_pointerPitch, pitch * config.vrPointer);
+        yaw = SmoothPointer(g_pointerYaw, yaw * config.vrPointer);
+        pitch = SmoothPointer(g_pointerPitch, pitch * config.vrPointer);
+        if (g_gameKnown) {
+            MoveCursor(yaw, pitch);
+        } else {
+            turn += yaw;
+            look += pitch;
+        }
     }
 
     float perCount = config.vrDegreesPerCount;
@@ -842,13 +858,20 @@ void FinishView(const GlComputeApi& gl, void* hdc) {
         gl.glBlitFramebuffer(0, top + cropH, w, top, 0, 0, rc.right, rc.bottom, kGlColorBufferBit, kGlLinear);
     }
     if (g_sim) {
-        static int images = 0, quarter = 0;
-        if (++images % 200 < 2) {
+        static int frames = 0, quarter = 0, round = 0;
+        if (g_eye != kRight) {
+            ++frames;
+        }
+        if (g_eye != kLeft) {
+            MoveCursor(round % 2 ? 0.12f : -0.12f, round % 2 ? -0.08f : 0.08f);
+        }
+        if (frames % 100 == 0) {
             char name[40];
-            sprintf_s(name, "vr_sim_%s_%d.bmp", slot == 0 ? "left" : "right", quarter * 90);
+            sprintf_s(name, "vr_sim_%s_%d%c.bmp", slot == 0 ? "left" : "right", quarter * 90, 'a' + round % 2);
             SaveEye(gl, slot, name);
             if (g_eye != kLeft) {
                 quarter = (quarter + 1) % 4;
+                round += quarter == 0;
                 float yaw = (float)quarter * 1.570796f;
                 const float head[3][4] = {{cosf(yaw), 0, -sinf(yaw), 0}, {0, 1, 0, 0}, {sinf(yaw), 0, cosf(yaw), 0}};
                 g_head = VrFromPose(head);
@@ -909,6 +932,7 @@ void FinishView(const GlComputeApi& gl, void* hdc) {
 void VrNoteDrawBuffer(unsigned int mode) {
     if (g_viewFrame) {
         g_eye = mode == 0x0402 ? kLeft : mode == 0x0403 ? kRight : kBoth;
+        VrGameKeepInterface(g_eye == kLeft);
     }
 }
 

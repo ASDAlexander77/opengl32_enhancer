@@ -18,7 +18,7 @@
 //     the game as mouse movement, so its camera, aim and cursor follow without engine changes.
 //   - Controllers (SteamVR legacy input): left stick -> W/A/S/D, right stick -> smooth turn
 //     and, unless head look is on, look up/down,
-//     right controller rotation -> mouse, right trigger -> left click, right grip -> right click, A -> Space, B -> Escape,
+//     right controller rotation -> cursor, right trigger -> left click, right grip -> right click, A -> Space, B -> Escape,
 //     X -> Enter, Y -> Tab, left trigger -> E, left grip -> Shift.
 //
 // Gated on config.vr. openvr_api.dll is delay-loaded and only touched once vr=1, so with VR off

@@ -279,8 +279,9 @@ struct AnaxConfig {
     float vrWorldScale = 32.0f;
     // Full view: resolution per eye relative to what SteamVR asks for. Lower is faster.
     float vrRenderScale = 0.8f;
-    // Mouse movement per right controller rotation: 1 = the game turns as far as the hand does,
-    // 0 = off.
+    // Cursor movement per right controller rotation: 1 = as far across the view as the hand turns,
+    // 0 = off. The view itself turns only with the right stick - except in a game vr_game.h does
+    // not know, where the cursor can only be moved with the mouse.
     float vrPointer = 1.0f;
     // Without the full view - off: the game is on a screen fixed in the room and the right stick also looks up and down.
     // On: the picture is attached to the head, and head rotation becomes mouse look. Off by

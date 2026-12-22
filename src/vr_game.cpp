@@ -14,6 +14,9 @@ constexpr uintptr_t kRefBase = 0x10000000;
 constexpr uintptr_t kStereoCvar = 0x01099E78;      // cvar_t* cl_stereo
 constexpr uintptr_t kSeparationCvar = 0x01099E7C;  // cvar_t* cl_stereo_separation
 constexpr uintptr_t kLoopExit = 0x0042D429;        // jmp out of the per-eye loop
+constexpr uintptr_t kQueueClear = 0x0041DAA1;      // mov [interface queue length], 0
+constexpr uintptr_t kQueueLength = 0x004B02B4;
+constexpr uintptr_t kCursorX = 0x010E76CC;         // int, 0..639; y follows, 0..479
 constexpr uintptr_t kRefStereoEnabled = 0x100D962C;
 constexpr uintptr_t kRefFrustum = 0x100D9200;      // cplane_t[4]
 constexpr size_t kCvarValue = 0x14;
@@ -44,6 +47,14 @@ bool ExeMatches() {
         !Matches(base, 0x0042D224, separation, sizeof(separation)) ||
         !Matches(base, 0x0042D274, stereo, sizeof(stereo)) ||
         !Matches(base, kLoopExit + 2, nextEye, sizeof(nextEye))) {
+        return false;
+    }
+    // Either the queue's address or ours is in the middle, see VrGameKeepInterface.
+    const unsigned char clear[] = {0xC7, 0x05}, zero[] = {0, 0, 0, 0, 0x8B, 0xE5};
+    // Where the game's own mouse code adds to the cursor.
+    const unsigned char cursor[] = {0xA1, 0xCC, 0x76, 0x0E, 0x01, 0x03, 0x45, 0xF0};
+    if (!Matches(base, kQueueClear, clear, sizeof(clear)) || !Matches(base, kQueueClear + 6, zero, sizeof(zero)) ||
+        !Matches(base, 0x00441BDA, cursor, sizeof(cursor)) || !InImage(base, kCursorX, 8)) {
         return false;
     }
     const unsigned char* jump = (const unsigned char*)kLoopExit;
@@ -94,6 +105,35 @@ void VrGameEnableStereo() {
     *(float*)(separation + kCvarValue) = 0.001f;
     *(float*)(stereo + kCvarValue) = 1.0f;
     *(int*)(kRefStereoEnabled + delta) = 1;
+}
+
+void VrGameKeepInterface(bool keep) {
+    static int ignored;
+    static bool writable = false;
+    uint32_t* target = (uint32_t*)(kQueueClear + 2);
+    uint32_t want = keep ? (uint32_t)(uintptr_t)&ignored : (uint32_t)kQueueLength;
+    DWORD old;
+    if (!writable && !(writable = VirtualProtect(target, 4, PAGE_EXECUTE_READWRITE, &old) != 0)) {
+        return;
+    }
+    if (*target != want) {
+        *target = want;
+        FlushInstructionCache(GetCurrentProcess(), target, 4);
+    }
+}
+
+void VrGameMoveCursor(float dx, float dy) {
+    static float carry[2] = {};
+    const float move[2] = {dx, dy};
+    const int size[2] = {640, 480};
+    int* cursor = (int*)kCursorX;
+    for (int i = 0; i < 2; ++i) {
+        carry[i] += move[i];
+        int whole = (int)carry[i];
+        carry[i] -= (float)whole;
+        int at = cursor[i] + whole;
+        cursor[i] = at < 0 ? 0 : at >= size[i] ? size[i] - 1 : at;
+    }
 }
 
 void VrGameDisableCulling() {
