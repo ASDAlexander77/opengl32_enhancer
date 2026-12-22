@@ -272,7 +272,8 @@ struct AnaxConfig {
     // default; when off, openvr_api.dll is never loaded.
     bool vr = false;
     // Degrees the game turns per mouse count. Quake II engines: m_yaw (0.022) * sensitivity.
-    float vrDegreesPerCount = 0.066f;
+    // 0.1 was measured in Anachronox; vr_mode logs the measured value for other games.
+    float vrDegreesPerCount = 0.1f;
     // 0 = SetCursorPos (exact, unaffected by Windows pointer acceleration; works for games that
     // read the cursor), 1 = SendInput relative move (needed if the game uses DirectInput/raw).
     int vrMouseMethod = 0;

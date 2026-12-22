@@ -10,40 +10,30 @@
 #include "gl_loader.h"
 #include "modelview_capture.h"
 #include "projection_capture.h"
+#include "vr_bridge.h"
 #include "vr_mode.h"
 
 namespace {
 
 constexpr unsigned int kGlTexture2D = 0x0DE1;
-constexpr unsigned int kGlRgba8 = 0x8058;
-constexpr unsigned int kGlFramebuffer = 0x8D40;
 constexpr unsigned int kGlReadFramebuffer = 0x8CA8;
 constexpr unsigned int kGlDrawFramebuffer = 0x8CA9;
 constexpr unsigned int kGlReadFramebufferBinding = 0x8CAA;
 constexpr unsigned int kGlDrawFramebufferBinding = 0x8CA6;
 constexpr unsigned int kGlReadBufferQuery = 0x0C02;
 constexpr unsigned int kGlTextureBinding2D = 0x8069;
-constexpr unsigned int kGlColorAttachment0 = 0x8CE0;
-constexpr unsigned int kGlFramebufferComplete = 0x8CD5;
 constexpr unsigned int kGlBack = 0x0405;
 constexpr unsigned int kGlColor = 0x1800;
 constexpr unsigned int kGlColorBufferBit = 0x4000;
 constexpr unsigned int kGlLinear = 0x2601;
 constexpr unsigned int kGlScissorTest = 0x0C11;
-constexpr unsigned int kGlTextureMinFilter = 0x2801;
-constexpr unsigned int kGlTextureMagFilter = 0x2800;
 
 enum class State { Off, Running, Failed };
 
 State g_state = State::Off;
 vr::IVRSystem* g_system = nullptr;
 
-// GL objects, valid for g_glGeneration's context only.
-unsigned int g_glGeneration = 0;
-// One texture per eye: the compositor is not guaranteed to have consumed the left image by the
-// time the right one would overwrite a shared texture.
-unsigned int g_eyeTex[2] = {};
-unsigned int g_eyeFbo[2] = {};
+uint64_t g_adapterLuid = 0;  // the GPU SteamVR renders on
 uint32_t g_eyeWidth = 0;
 uint32_t g_eyeHeight = 0;
 
@@ -169,38 +159,12 @@ bool InitVr() {
                (atanf(r) - atanf(l)) * 57.2958f, (atanf(-t) - atanf(-b)) * 57.2958f);
     }
     printf("[opengl32_enh_cpp] vr: SteamVR up, eye target %ux%u\n", g_eyeWidth, g_eyeHeight);
+    g_system->GetOutputDevice(&g_adapterLuid, vr::TextureType_DirectX);
     // Prime the compositor: Submit before the first WaitGetPoses is an error.
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
     vr::VRCompositor()->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
     QueryPerformanceCounter(&g_lastTick);
     return true;
-}
-
-bool EnsureGlObjects(const GlComputeApi& gl) {
-    unsigned int gen = GetGlContextGeneration();
-    if (g_eyeTex[0] != 0 && gen == g_glGeneration) {
-        return true;
-    }
-    // A new context: the old names belong to a context that is gone, just forget them.
-    g_glGeneration = gen;
-
-    gl.glGenTextures(2, g_eyeTex);
-    gl.glGenFramebuffers(2, g_eyeFbo);
-    bool ok = true;
-    for (int eye = 0; eye < 2; ++eye) {
-        gl.glBindTexture(kGlTexture2D, g_eyeTex[eye]);
-        gl.glTexStorage2D(kGlTexture2D, 1, kGlRgba8, (int)g_eyeWidth, (int)g_eyeHeight);
-        gl.glTexParameteri(kGlTexture2D, kGlTextureMinFilter, (int)kGlLinear);
-        gl.glTexParameteri(kGlTexture2D, kGlTextureMagFilter, (int)kGlLinear);
-        gl.glBindFramebuffer(kGlFramebuffer, g_eyeFbo[eye]);
-        gl.glFramebufferTexture2D(kGlFramebuffer, kGlColorAttachment0, kGlTexture2D, g_eyeTex[eye], 0);
-        ok = ok && gl.glCheckFramebufferStatus(kGlFramebuffer) == kGlFramebufferComplete;
-    }
-    if (!ok) {
-        printf("[opengl32_enh_cpp] vr: eye framebuffer incomplete\n");
-        g_eyeTex[0] = 0;
-    }
-    return ok;
 }
 
 // The game's frustum as tangents. Falls back to a 90 degree horizontal FOV at the window's
@@ -215,7 +179,7 @@ void GameTangents(int winW, int winH, EyeTangents& out) {
     out = {-1.0f, 1.0f, -1.0f / aspect, 1.0f / aspect};
 }
 
-// Copies the back buffer into the eye texture for `eye` and submits it.
+// Copies the back buffer into both eye textures and submits them (see vr_bridge.h).
 void SubmitEyes(const GlComputeApi& gl, void* hdc) {
     HWND hwnd = WindowFromDC((HDC)hdc);
     RECT rc = {};
@@ -235,7 +199,8 @@ void SubmitEyes(const GlComputeApi& gl, void* hdc) {
     gl.glGetIntegerv(kGlTextureBinding2D, &prevTex);
     bool scissor = gl.glIsEnabled(kGlScissorTest) != 0;
 
-    if (!EnsureGlObjects(gl)) {
+    bool ready = VrBridgeEnsure(gl, g_adapterLuid, (int)g_eyeWidth, (int)g_eyeHeight) && VrBridgeLock();
+    if (!ready) {
         gl.glBindFramebuffer(kGlReadFramebuffer, (unsigned int)prevRead);
         gl.glBindFramebuffer(kGlDrawFramebuffer, (unsigned int)prevDraw);
         gl.glBindTexture(kGlTexture2D, (unsigned int)prevTex);
@@ -243,6 +208,17 @@ void SubmitEyes(const GlComputeApi& gl, void* hdc) {
     }
     if (scissor) {
         gl.glDisable(kGlScissorTest);
+    }
+
+    // Once a second, check the whole path down to the pixels: a frame SteamVR accepts can still
+    // be blank.
+    static ULONGLONG lastCheck = 0;
+    ULONGLONG tick = GetTickCount64();
+    bool check = tick - lastCheck >= 1000;
+    if (check) {
+        lastCheck = tick;
+        for (int i = 0; i < 16 && gl.glGetError() != 0; ++i) {
+        }
     }
 
     const AnaxConfig& config = GetAnaxConfig();
@@ -255,7 +231,7 @@ void SubmitEyes(const GlComputeApi& gl, void* hdc) {
         auto px = [&](float t) { return (t - e.left) / (e.right - e.left) * (float)g_eyeWidth; };
         auto py = [&](float t) { return (t - e.down) / (e.up - e.down) * (float)g_eyeHeight; };
 
-        gl.glBindFramebuffer(kGlDrawFramebuffer, g_eyeFbo[eye]);
+        gl.glBindFramebuffer(kGlDrawFramebuffer, VrBridgeFramebuffer(eye));
         const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         gl.glClearBufferfv(kGlColor, 0, black);
 
@@ -263,16 +239,36 @@ void SubmitEyes(const GlComputeApi& gl, void* hdc) {
         gl.glReadBuffer(kGlBack);
         // Out-of-range destination coordinates are fine: the blit clips and rescales the source
         // to match, which is exactly "the game is wider than the lens".
+        // Upside down on purpose: row 0 of a D3D texture is the top.
+        int h = (int)g_eyeHeight;
         gl.glBlitFramebuffer(0, 0, winW, winH,
-                             (int)lroundf(px(game.left * zoom)), (int)lroundf(py(game.down * zoom)),
-                             (int)lroundf(px(game.right * zoom)), (int)lroundf(py(game.up * zoom)),
+                             (int)lroundf(px(game.left * zoom)), h - (int)lroundf(py(game.down * zoom)),
+                             (int)lroundf(px(game.right * zoom)), h - (int)lroundf(py(game.up * zoom)),
                              kGlColorBufferBit, kGlLinear);
+    }
+    unsigned int glError = check ? gl.glGetError() : 0;
+    bool unlocked = VrBridgeUnlock();
 
-        vr::Texture_t tex = {(void*)(uintptr_t)g_eyeTex[eye], vr::TextureType_OpenGL, vr::ColorSpace_Gamma};
-        vr::EVRCompositorError err = vr::VRCompositor()->Submit((vr::EVREye)eye, &tex);
-        if (err != vr::VRCompositorError_None && (g_frames % 300) == 0) {
-            printf("[opengl32_enh_cpp] vr: Submit(eye %d) error %d\n", eye, (int)err);
+    vr::EVRCompositorError err[2] = {};
+    for (int eye = 0; unlocked && eye < 2; ++eye) {
+        vr::Texture_t tex = {VrBridgeTexture(eye), vr::TextureType_DirectX, vr::ColorSpace_Gamma};
+        err[eye] = vr::VRCompositor()->Submit((vr::EVREye)eye, &tex);
+    }
+    if (check) {
+        // The brightest of a few samples: a single one can land on a legitimately dark spot.
+        int brightest = 0;
+        for (int i = 1; i <= 3; ++i) {
+            unsigned char c[4] = {};
+            VrBridgeReadPixel(0, (int)g_eyeWidth * i / 4, (int)g_eyeHeight / 2, c);
+            for (int k = 0; k < 3; ++k) {
+                if (c[k] > brightest) brightest = c[k];
+            }
         }
+        printf("[opengl32_enh_cpp] vr: image brightness %d/255 | unlock %s | submit L%d R%d | GL 0x%x | "
+               "SteamVR showing us: %s (focus pid %u, ours %lu)\n",
+               brightest, unlocked ? "ok" : "FAILED", (int)err[0], (int)err[1], glError,
+               vr::VRCompositor()->CanRenderScene() ? "yes" : "NO",
+               vr::VRCompositor()->GetCurrentSceneFocusProcess(), GetCurrentProcessId());
     }
 
     if (scissor) {
