@@ -17,7 +17,7 @@
 //     the head at the angular size the game's own glFrustum covers, and head rotation is fed to
 //     the game as mouse movement, so its camera, aim and cursor follow without engine changes.
 //   - Controllers (SteamVR legacy input): left stick -> W/A/S/D, right stick -> smooth turn
-//     and, unless head look is on, look up/down,
+//     and, with the fixed screen only, look up/down,
 //     right controller rotation -> cursor, right trigger -> left click, right grip -> right click, A -> Space, B -> Escape,
 //     X -> Enter, Y -> Tab, left trigger -> E, left grip -> Shift.
 //

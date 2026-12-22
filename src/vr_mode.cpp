@@ -630,7 +630,8 @@ void PollControllers(float dt, float& turnDegrees, float& lookDegrees) {
         return s > 0.0f ? copysignf(s, v) * GetAnaxConfig().vrTurnSpeed * dt : 0.0f;
     };
     turnDegrees = rate(rx);
-    lookDegrees = rate(ry);
+    // In the full view the head looks up and down; tilting the game's camera only gets in the way.
+    lookDegrees = g_fullView ? 0.0f : rate(ry);
 }
 
 void ReleaseAll() {
