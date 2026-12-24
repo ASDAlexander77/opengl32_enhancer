@@ -16,11 +16,16 @@ constexpr uintptr_t kSeparationCvar = 0x01099E7C;  // cvar_t* cl_stereo_separati
 constexpr uintptr_t kLoopExit = 0x0042D429;        // jmp out of the per-eye loop
 constexpr uintptr_t kQueueClear = 0x0041DAA1;      // mov [interface queue length], 0
 constexpr uintptr_t kQueueLength = 0x004B02B4;
-// In V_RenderView, "je" over building the scene when there is no valid frame. As "nop; jmp", with
-// the same length and target, it always skips.
-constexpr uintptr_t kSceneGate = 0x00433A59;
-constexpr uint16_t kSceneBuild = 0x840F, kSceneReuse = 0xE990;
-constexpr uintptr_t kSceneFrameTime = 0x0100E0E0;  // the scene's elapsed seconds
+// The per-eye loop's call of V_RenderView(float separation), which builds the scene and draws the
+// world, and the function itself.
+constexpr uintptr_t kRenderViewCall = 0x0042D3E0;
+constexpr uintptr_t kRenderView = 0x00433A15;
+// anoxgfx.dll, which may be moved: the build these offsets were read from, and its clocks (ATime) -
+// three of them, 0x60 bytes each. Clock 1 is the game's, clock 2 stops with it.
+constexpr DWORD kGfxTimeStamp = 0x3ED48362;
+constexpr uintptr_t kGfxIsPaused = 0x18180, kGfxFrameUsec = 0x17FF0, kGfxClocks = 0x60288;
+constexpr size_t kClockSize = 0x60, kClockPauses = 0x04;
+constexpr size_t kClockElapsed[3] = {0x30, 0x40, 0x58};  // this frame's milliseconds, microseconds, seconds
 constexpr uintptr_t kCursorX = 0x010E76CC;         // int, 0..639; y follows, 0..479
 constexpr uintptr_t kRefStereoEnabled = 0x100D962C;
 constexpr uintptr_t kRefFrustum = 0x100D9200;      // cplane_t[4]
@@ -43,6 +48,57 @@ bool Matches(uintptr_t base, uintptr_t address, const unsigned char* bytes, size
     return InImage(base, address, size) && memcmp((const void*)address, bytes, size) == 0;
 }
 
+// The game's clocks, or null if anoxgfx.dll is not the build they were found in.
+unsigned char* GfxClocks() {
+    HMODULE gfx = GetModuleHandleA("anoxgfx.dll");
+    if (gfx == nullptr) return nullptr;
+    uintptr_t base = (uintptr_t)gfx;
+    auto nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
+    if (nt->FileHeader.TimeDateStamp != kGfxTimeStamp ||
+        (uintptr_t)GetProcAddress(gfx, "ATime_IsPaused") != base + kGfxIsPaused ||
+        (uintptr_t)GetProcAddress(gfx, "ATime_GetFrameUsec") != base + kGfxFrameUsec ||
+        !InImage(base, base + kGfxClocks, 3 * kClockSize)) {
+        return nullptr;
+    }
+    return (unsigned char*)(base + kGfxClocks);
+}
+
+VrGameImage g_image = VrGameImage::Single;
+
+// Stands in for V_RenderView in the per-eye loop. For the second eye the game's clock is paused
+// and shows no time elapsed while the world is drawn, which is a state the game has of its own:
+// it then redraws the scene it already has, and its renderer moves nothing on. Only the world -
+// paused for the 2D that follows, the game would put its pause banner in that eye.
+void __cdecl RenderViewHook(float separation) {
+    unsigned char* clocks = g_image == VrGameImage::SecondEye ? GfxClocks() : nullptr;
+    uint64_t saved[2][3];
+    if (clocks != nullptr) {
+        for (int c = 1; c <= 2; ++c) {
+            for (int i = 0; i < 3; ++i) {
+                uint64_t* elapsed = (uint64_t*)(clocks + c * kClockSize + kClockElapsed[i]);
+                saved[c - 1][i] = *elapsed;
+                *elapsed = 0;  // all-zero bits is also 0.0
+            }
+        }
+        ++*(int*)(clocks + kClockSize + kClockPauses);
+        static bool said = false;
+        if (!said) {
+            said = true;
+            printf("[opengl32_enh_cpp] vr: the second eye is drawn with the game's clock stopped (%llu us held back)\n",
+                   (unsigned long long)saved[0][1]);
+        }
+    }
+    ((void(__cdecl*)(float))kRenderView)(separation);
+    if (clocks != nullptr) {
+        --*(int*)(clocks + kClockSize + kClockPauses);
+        for (int c = 1; c <= 2; ++c) {
+            for (int i = 0; i < 3; ++i) {
+                *(uint64_t*)(clocks + c * kClockSize + kClockElapsed[i]) = saved[c - 1][i];
+            }
+        }
+    }
+}
+
 bool ExeMatches() {
     uintptr_t base = (uintptr_t)GetModuleHandleA(nullptr);
     const unsigned char separation[] = {0xA1, 0x7C, 0x9E, 0x09, 0x01, 0xD9, 0x40, 0x14};
@@ -62,12 +118,18 @@ bool ExeMatches() {
         !Matches(base, 0x00441BDA, cursor, sizeof(cursor)) || !InImage(base, kCursorX, 8)) {
         return false;
     }
-    const unsigned char valid[] = {0x83, 0x3D, 0x8C, 0xD1, 0x00, 0x01, 0x00}, target[] = {0xAD, 0x03, 0x00, 0x00};
-    // "if (paused) elapsed = 0", just before the scene is drawn.
+    // V_RenderView: "if (valid frame && !ATime_IsPaused(1)) build the scene", and later
+    // "if (paused) elapsed = 0" just before the scene is drawn.
+    const unsigned char build[] = {0x0F, 0x84, 0xAD, 0x03, 0x00, 0x00};
+    const unsigned char paused[] = {0x6A, 0x01, 0xFF, 0x15, 0x98, 0x83, 0x45, 0x00};
     const unsigned char elapsed[] = {0xC7, 0x05, 0xE0, 0xE0, 0x00, 0x01, 0, 0, 0, 0};
-    uint16_t gate = *(const uint16_t*)kSceneGate;
-    if (!Matches(base, kSceneGate - 7, valid, sizeof(valid)) || !Matches(base, kSceneGate + 2, target, sizeof(target)) ||
-        !Matches(base, 0x00433F48, elapsed, sizeof(elapsed)) || (gate != kSceneBuild && gate != kSceneReuse)) {
+    const unsigned char* call = (const unsigned char*)kRenderViewCall;
+    if (!Matches(base, 0x00433A59, build, sizeof(build)) || !Matches(base, 0x00433A68, paused, sizeof(paused)) ||
+        !Matches(base, 0x00433F48, elapsed, sizeof(elapsed)) || !InImage(base, kRenderViewCall, 5) || call[0] != 0xE8) {
+        return false;
+    }
+    uintptr_t target = kRenderViewCall + 5 + *(const int32_t*)(call + 1);
+    if (target != kRenderView && target != (uintptr_t)&RenderViewHook) {
         return false;
     }
     const unsigned char* jump = (const unsigned char*)kLoopExit;
@@ -92,7 +154,7 @@ bool RefDelta(uintptr_t& delta) {
 
 bool VrGameSupported() {
     uintptr_t delta;
-    return ExeMatches() && RefDelta(delta);
+    return ExeMatches() && RefDelta(delta) && GfxClocks() != nullptr;
 }
 
 void VrGameEnableStereo() {
@@ -104,12 +166,21 @@ void VrGameEnableStereo() {
     }
     unsigned char* jump = (unsigned char*)kLoopExit;
     if (jump[1] != 0x00) {
-        DWORD old;
-        if (!VirtualProtect(jump, 2, PAGE_EXECUTE_READWRITE, &old)) {
+        unsigned char* call = (unsigned char*)kRenderViewCall;
+        DWORD old, oldCall;
+        if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &oldCall)) {
             return;
         }
+        if (!VirtualProtect(jump, 2, PAGE_EXECUTE_READWRITE, &old)) {
+            VirtualProtect(call, 5, oldCall, &oldCall);
+            return;
+        }
+        // The hook first: once the loop runs twice, the second eye must already go through it.
+        *(int32_t*)(call + 1) = (int32_t)((uintptr_t)&RenderViewHook - (kRenderViewCall + 5));
         jump[1] = 0x00;  // fall into "next eye" instead of leaving the loop
         VirtualProtect(jump, 2, old, &old);
+        VirtualProtect(call, 5, oldCall, &oldCall);
+        FlushInstructionCache(GetCurrentProcess(), call, 5);
         FlushInstructionCache(GetCurrentProcess(), jump, 2);
         printf("[opengl32_enh_cpp] vr: the game now draws each frame once per eye\n");
     }
@@ -138,15 +209,11 @@ void Patch(uintptr_t address, T want, bool& writable) {
 
 void VrGameBeginImage(VrGameImage image) {
     static int ignored;
-    static bool queueWritable = false, sceneWritable = false;
+    static bool queueWritable = false;
     Patch<uint32_t>(kQueueClear + 2,
                     image == VrGameImage::FirstEye ? (uint32_t)(uintptr_t)&ignored : (uint32_t)kQueueLength,
                     queueWritable);
-    bool second = image == VrGameImage::SecondEye;
-    Patch<uint16_t>(kSceneGate, second ? kSceneReuse : kSceneBuild, sceneWritable);
-    if (second && sceneWritable) {
-        *(float*)kSceneFrameTime = 0.0f;
-    }
+    g_image = image;  // see RenderViewHook
 }
 
 void VrGameMoveCursor(float dx, float dy) {

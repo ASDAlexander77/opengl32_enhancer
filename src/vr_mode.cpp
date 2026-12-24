@@ -336,13 +336,13 @@ bool InitVr() {
     }
     g_system->GetRecommendedRenderTargetSize(&g_texWidth, &g_texHeight);
     for (int eye = 0; eye < 2; ++eye) {
+        const VrTangents e = VrTangentsFromProjection(g_system->GetProjectionMatrix((vr::EVREye)eye, 0.1f, 100.0f).m);
+        g_eyeTan[eye] = e;
         float l, r, t, b;
         g_system->GetProjectionRaw((vr::EVREye)eye, &l, &r, &t, &b);
-        // OpenVR's raw top is negative for "up" and bottom positive for "down".
-        g_eyeTan[eye] = {l, r, -b, -t};
-        printf("[opengl32_enh_cpp] vr: eye %d tangents L%.3f R%.3f D%.3f U%.3f (%.0fx%.0f deg)\n",
-               eye, l, r, -b, -t,
-               (atanf(r) - atanf(l)) * 57.2958f, (atanf(-t) - atanf(-b)) * 57.2958f);
+        printf("[opengl32_enh_cpp] vr: eye %d tangents L%.3f R%.3f D%.3f U%.3f (%.0fx%.0f deg; raw top %.3f bottom %.3f)\n",
+               eye, e.left, e.right, e.down, e.up, (atanf(e.right) - atanf(e.left)) * 57.2958f,
+               (atanf(e.up) - atanf(e.down)) * 57.2958f, t, b);
     }
     printf("[opengl32_enh_cpp] vr: SteamVR up, eye target %ux%u\n", g_texWidth, g_texHeight);
     g_gameKnown = VrGameSupported();
@@ -765,6 +765,23 @@ void UpdatePosesAndInput(void* hdc) {
     g_diag.countsY += dy;
 }
 
+// The simulation's stand-in for WaitGetPoses: holds the game to a headset's 90 frames a second.
+// How much game time passes per frame decides which paths its effects take, so an unpaced run
+// (250+ fps) does not exercise what a headset does.
+void SimPace() {
+    static LARGE_INTEGER last = {};
+    LARGE_INTEGER now, freq;
+    QueryPerformanceFrequency(&freq);
+    const LONGLONG frame = freq.QuadPart / 90;
+    for (;;) {
+        QueryPerformanceCounter(&now);
+        LONGLONG left = last.QuadPart + frame - now.QuadPart;
+        if (last.QuadPart == 0 || left <= 0) break;
+        SwitchToThread();  // not Sleep: its default granularity is longer than a frame
+    }
+    last = now;
+}
+
 // ---- Full view, per image ----
 
 typedef void(APIENTRY* PfnMatrix)(const float*);
@@ -1084,8 +1101,12 @@ void VrPresentFrame(void* hdc) {
         if (ours) {
             FinishView(gl, hdc);
         }
-        if (!g_sim && (!ours || g_eye != kLeft)) {
-            UpdatePosesAndInput(hdc);
+        if (!ours || g_eye != kLeft) {
+            if (g_sim) {
+                SimPace();
+            } else {
+                UpdatePosesAndInput(hdc);
+            }
         }
     } else {
         SubmitEyes(gl, hdc);
