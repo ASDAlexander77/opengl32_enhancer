@@ -34,6 +34,18 @@ int main() {
     Check(Near(c.x, 1) && Near(c.y, 1), "frustum: the lens's corner is the image's corner");
     Check(Near(Project(proj, 0, 0, -4).z, -1) && Near(Project(proj, 0, 0, -8192).z, 1), "frustum: near and far");
 
+    // A headset that sees much further down than up, as OpenVR hands its projection over.
+    const VrTangents lens = {-1.376f, 0.839f, -1.428f, 0.966f};
+    VrMat4 lensProj = VrFrustum(lens, 0.1f, 100);
+    float rows[4][4];
+    for (int r = 0; r < 4; ++r) {
+        for (int col = 0; col < 4; ++col) rows[r][col] = lensProj.m[col * 4 + r];
+    }
+    VrTangents back = VrTangentsFromProjection(rows);
+    Check(Near(back.left, lens.left) && Near(back.right, lens.right) && Near(back.down, lens.down) &&
+              Near(back.up, lens.up),
+          "tangents: read back from a projection matrix, up and down not swapped");
+
     VrMat4 none = Pose(0, 0, 0, 0);
     VrMat4 anchor = Pose(30, 1, 1.6f, 2);
     P s = Project(VrEyeView(anchor, anchor, none, 32), 5, 6, -7);

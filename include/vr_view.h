@@ -54,6 +54,15 @@ inline VrMat4 VrFrustum(const VrTangents& t, float n, float f) {
              -(f + n) / (f - n), -1, 0, 0, -2 * f * n / (f - n), 0}};
 }
 
+// The extents of a projection matrix in OpenVR's layout (row-major, y up, looking down -z), such
+// as IVRSystem::GetProjectionMatrix returns. Taken from the matrix because GetProjectionRaw's
+// "top" and "bottom" are easy to read the wrong way up, which only shows on a headset that sees
+// further down than up.
+inline VrTangents VrTangentsFromProjection(const float m[4][4]) {
+    return {(m[0][2] - 1.0f) / m[0][0], (m[0][2] + 1.0f) / m[0][0],
+            (m[1][2] - 1.0f) / m[1][1], (m[1][2] + 1.0f) / m[1][1]};
+}
+
 // Multiplied onto the game's own projection, puts what the game would draw into the part
 // `rect` (its viewport, as NDC extents of the whole game screen) onto a flat panel `distance`
 // metres ahead, halfWidth x halfHeight metres. eyeView is VrEyeView at 1 unit per metre.
