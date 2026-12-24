@@ -9,6 +9,7 @@
 // created, and a Quake II-family renderer LoadLibrary's opengl32 (gl_driver) BEFORE it creates
 // its window - so load time is the last moment the game's window can still be made DPI-aware.
 // wglCreateContext, the next earliest hook, already has a window behind it.
+#include "crash_log.h"
 #include "debug_log.h"
 #include "window_override.h"
 
@@ -16,7 +17,10 @@ namespace {
 
 struct DllInit {
     DllInit() {
-        RedirectStdoutToDebugLog();
+        // Only in a game: with a console (the editor, a test) the crash is in front of someone.
+        if (RedirectStdoutToDebugLog()) {
+            InstallCrashLog();
+        }
         EnsureProcessDpiAware();
         InstallBorderlessFullscreen();
     }
